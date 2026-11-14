@@ -1396,7 +1396,7 @@ fn ordinary_lifecycle_resolution_and_refused_refresh_preserve_the_vault_contract
             .map(|need| need.transport.as_str())
             .filter(|name| !name.is_empty())
             .collect();
-        needs.sort();
+        needs.sort_unstable();
         needs.dedup();
         assert_eq!(needs, ["http"]);
         let declarations: serde_json::Value =
