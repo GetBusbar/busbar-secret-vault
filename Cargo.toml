@@ -54,8 +54,8 @@ large_futures = "deny"
 busbar-contract = { git = "https://github.com/GetBusbar/busbar", rev = "a425d51fae7c535f6558ddb072a6c8ac1a38e5e2" }
 busbar-plugin-loader = { git = "https://github.com/GetBusbar/busbar", rev = "a425d51fae7c535f6558ddb072a6c8ac1a38e5e2" }
 "busbar-core-connector" = { "features" = ["test-support"], "git" = "https://github.com/GetBusbar/busbar", "rev" = "a425d51fae7c535f6558ddb072a6c8ac1a38e5e2" }
-"busbar-transport-http" = { "git" = "https://github.com/GetBusbar/busbar-transport-http", "rev" = "16fc86ef3759b840b81ebb3723d7f97745c8049c" }
-"busbar-transport-tcp" = { "git" = "https://github.com/GetBusbar/busbar-transport-tcp", "rev" = "30557c9685ee8e8ed61611d2891a265c2c3f74e0" }
+"busbar-transport-http" = { "git" = "https://github.com/GetBusbar/busbar-transport-http", "rev" = "746f04b78254500bc1f333aca31080dc0626ac48" }
+"busbar-transport-tcp" = { "git" = "https://github.com/GetBusbar/busbar-transport-tcp", "rev" = "60f34f527022720af339f10ff26c35ef1baecd23" }
 # busbar's root [workspace.dependencies], third-party rows, at 767e236d8b98e04805366b11dac31446d7723dba
 arc-swap = "1"
 async-trait = "0.1"
@@ -156,3 +156,9 @@ rusqlite = { version = "0.42", features = ["bundled"] }
 sonic-number = "=0.1.3"
 ulid = "1"
 
+
+# Core's YAML forks (busbar Cargo.toml [patch.crates-io]): busbar-contract's yaml facade sets their
+# serde_yaml-compatibility options, and a patch is effective only at the consuming workspace root.
+[patch.crates-io]
+serde-saphyr = { git = "https://github.com/MattJackson/serde-saphyr", rev = "61b12ca45482dbecb3b8461ead62ae05d3777493" }
+granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "8c5ec50275a0056501615a039ca1a8e6be103da3" }
