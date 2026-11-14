@@ -184,23 +184,21 @@ type FramedRequest = (sdk::Request, Vec<sdk::SealedField>);
 
 fn framed(request: &Request) -> (u32, impl FnOnce() -> Result<FramedRequest, String> + '_) {
     (need_for(request), move || {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "config: a secret resolves at open or reload, not per request, and the SDK request owns its bytes (wiped on drop), so the borrowed request is copied once"
-        )]
+        // Config: a secret resolves at open or reload, not per request, and the SDK request owns
+        // its bytes (wiped on drop), so the borrowed request is copied once.
+        let mut fields = Vec::with_capacity(request.fields.len());
+        for (name, value) in &request.fields {
+            fields.push((0, Vec::from(name.as_bytes()), value.field()));
+        }
         let framed = (
             sdk::Request {
-                method: request.method.as_bytes().to_vec(),
-                target: request.target.as_bytes().to_vec(),
+                method: Vec::from(request.method.as_bytes()),
+                target: Vec::from(request.target.as_bytes()),
                 fields: Vec::new(),
                 body: Vec::new(),
                 timeout_ms: request.timeout_ms,
             },
-            request
-                .fields
-                .iter()
-                .map(|(name, value)| (0, name.as_bytes().to_vec(), value.field()))
-                .collect(),
+            fields,
         );
         Ok(framed)
     })

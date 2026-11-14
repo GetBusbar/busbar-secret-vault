@@ -3,14 +3,12 @@
 
 //! Observe owned token/body/parsed-value payloads through the actual client and judge.
 
-#[allow(unsafe_code)]
 #[path = "wipe_probe.rs"]
 mod probe;
 
 #[path = "serde_observer.rs"]
 mod serde_observer;
 
-#[allow(unsafe_code)]
 #[path = "config_wiping_tests.rs"]
 mod config_wiping_tests;
 

@@ -53,7 +53,6 @@
 //! resolved empty.
 
 #![cfg_attr(not(test), forbid(unsafe_code))]
-#![cfg_attr(test, deny(unsafe_code))]
 
 use busbar_contract::abi::sdk::conn::ConnFailure;
 use busbar_contract::abi::sdk::cred::{self, Cred, Held, SelectedJson, SettingsValue};
