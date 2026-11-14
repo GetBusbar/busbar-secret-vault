@@ -4,7 +4,7 @@
 //! The Vault secret module as a droppable `kind: secret` plugin: the logic crate re-exported whole,
 //! with its SDK door exported for the host loader.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 pub use busbar_secret_vault::{door, MACRO_DOOR};
 
