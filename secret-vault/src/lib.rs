@@ -62,6 +62,7 @@ use std::sync::Arc;
 use zeroize::{Zeroize, Zeroizing};
 
 // busbar:request-path
+mod cold;
 #[cfg_attr(
     not(test),
     deny(
