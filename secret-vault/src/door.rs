@@ -295,6 +295,11 @@ impl Vault {
         exchange: &dyn Exchange,
         settings: &[u8],
     ) -> Option<SecretResult<cred::Held<Vec<u8>>>> {
+        if let Some((path, field)) = crate::borrowed_reference(settings) {
+            return self
+                .client()
+                .resolve_parts(&path, field.as_deref(), exchange);
+        }
         match settings_of(settings) {
             Err(e) => Some(Err(e)),
             Ok(s) => self.client().resolve(&s, exchange),
