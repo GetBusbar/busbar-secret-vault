@@ -203,78 +203,38 @@ pub(crate) fn parse_config(settings: &[u8]) -> Result<VaultConfig, String> {
     })
 }
 
-const PEM_BEGIN: &str = "-----BEGIN CERTIFICATE-----";
-const PEM_END: &str = "-----END CERTIFICATE-----";
-
 /// Judge a `ca_cert_pem`: it must hold a PEM certificate, and every CERTIFICATE block must decode
-/// (1.5.5 refused what `reqwest::Certificate::from_pem` could not read, and the host does not judge
-/// a trust anchor at open): its body is valid base64 and its DER is one SEQUENCE of exactly the
-/// stated length.
+/// to a DER X.509 certificate a TLS client could take as a trust anchor (1.5.5 refused what
+/// `reqwest::Certificate::from_pem` could not read, and the host does not judge a trust anchor at
+/// open). The PEM reading is `rustls-pki-types`'; the certificate check is `webpki`'s.
 fn check_ca_cert_pem(pem: &str) -> Result<(), String> {
-    let no_cert = || {
-        "invalid hashicorp-vault plugin config: `ca_cert_pem` holds no PEM certificate \
-         (-----BEGIN CERTIFICATE----- ... -----END CERTIFICATE-----)"
-            .to_string()
-    };
-    let mut rest = pem;
+    use rustls_pki_types::pem::{Error as PemError, PemObject as _};
+    use rustls_pki_types::CertificateDer;
+
     let mut n = 0usize;
-    while let Some(b) = rest.find(PEM_BEGIN) {
-        let after = &rest[b + PEM_BEGIN.len()..];
-        let Some(e) = after.find(PEM_END) else {
-            return Err(format!(
-                "invalid hashicorp-vault plugin config: invalid ca_cert_pem: certificate {} has no \
-                 {PEM_END} line",
-                n + 1
-            ));
-        };
+    for block in CertificateDer::pem_slice_iter(pem.as_bytes()) {
         n += 1;
         let refuse = |why: &str| {
             format!(
                 "invalid hashicorp-vault plugin config: invalid ca_cert_pem: certificate {n} {why}"
             )
         };
-        let der = decode_base64(&after[..e]).ok_or_else(|| refuse("is not valid base64"))?;
-        if !is_der_sequence(&der) {
-            return Err(refuse(
-                "is not DER (it does not start with a SEQUENCE of the stated length)",
-            ));
+        let der = block.map_err(|e| match e {
+            PemError::MissingSectionEnd { .. } => refuse("has no -----END CERTIFICATE----- line"),
+            _ => refuse("is not valid base64"),
+        })?;
+        if webpki::anchor_from_trusted_cert(&der).is_err() {
+            return Err(refuse("is not a DER X.509 certificate"));
         }
-        rest = &after[e + PEM_END.len()..];
     }
     if n == 0 {
-        return Err(no_cert());
+        return Err(
+            "invalid hashicorp-vault plugin config: `ca_cert_pem` holds no PEM certificate \
+             (-----BEGIN CERTIFICATE----- ... -----END CERTIFICATE-----)"
+                .to_string(),
+        );
     }
     Ok(())
-}
-
-/// Strict standard-alphabet base64 (whitespace ignored): padding only at the end and only as needed,
-/// no stray bytes, no non-zero trailing bits. `None` when it is not, or decodes to nothing.
-fn decode_base64(text: &str) -> Option<Vec<u8>> {
-    use base64::Engine as _;
-    let symbols: Vec<u8> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    base64::engine::general_purpose::STANDARD
-        .decode(symbols)
-        .ok()
-        .filter(|bytes| !bytes.is_empty())
-}
-
-/// Whether `der` is exactly one DER SEQUENCE: tag 0x30, a definite length (short form, or long form
-/// of at most four bytes) that accounts for every byte after the header.
-fn is_der_sequence(der: &[u8]) -> bool {
-    let [0x30, first, tail @ ..] = der else {
-        return false;
-    };
-    if *first < 0x80 {
-        return tail.len() == usize::from(*first);
-    }
-    let n = usize::from(*first & 0x7F);
-    if n == 0 || n > 4 || tail.len() < n {
-        return false;
-    }
-    let len = tail[..n]
-        .iter()
-        .fold(0usize, |l, &b| (l << 8) | usize::from(b));
-    tail.len() - n == len
 }
 
 /// `addr` as every request is built on it: its trailing slashes and any userinfo removed.

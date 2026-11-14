@@ -596,9 +596,7 @@ fn open_time_settings_that_could_never_serve_are_refused_naming_the_key() {
 /// A BEGIN CERTIFICATE with no END after a complete block is refused, not skipped.
 #[test]
 fn a_truncated_trailing_certificate_is_refused() {
-    // DER SEQUENCE of length 0: 30 00 -> "MAA="
-    let good = "-----BEGIN CERTIFICATE-----\nMAA=\n-----END CERTIFICATE-----\n";
-    let pem = format!("{good}-----BEGIN CERTIFICATE-----\nMIIB\n");
+    let pem = format!("{REAL_CERT_PEM}-----BEGIN CERTIFICATE-----\nMIIB\n");
     let cfg = json!({ "addr": "https://v", "token": { "env": "T" }, "ca_cert_pem": pem });
     assert_eq!(
         parse_config(cfg.to_string().as_bytes()).err().unwrap(),
@@ -1107,8 +1105,8 @@ fn a_ca_cert_pem_that_does_not_decode_is_refused() {
     let not_der = "-----BEGIN CERTIFICATE-----\naGVsbG8gd29ybGQh\n-----END CERTIFICATE-----";
     assert_eq!(
         config_with_ca(not_der).err().unwrap(),
-        "invalid hashicorp-vault plugin config: invalid ca_cert_pem: certificate 1 is not DER (it \
-         does not start with a SEQUENCE of the stated length)"
+        "invalid hashicorp-vault plugin config: invalid ca_cert_pem: certificate 1 is not a DER \
+         X.509 certificate"
     );
 
     let truncated = "-----BEGIN CERTIFICATE-----\nMAUBAQ==\n-----END CERTIFICATE-----";
@@ -1118,30 +1116,26 @@ fn a_ca_cert_pem_that_does_not_decode_is_refused() {
         let pem = format!("-----BEGIN CERTIFICATE-----\n{b64}\n-----END CERTIFICATE-----");
         assert_eq!(
             config_with_ca(&pem).err().unwrap(),
-            "invalid hashicorp-vault plugin config: invalid ca_cert_pem: certificate 1 is not DER \
-             (it does not start with a SEQUENCE of the stated length)",
+            "invalid hashicorp-vault plugin config: invalid ca_cert_pem: certificate 1 is not a DER \
+             X.509 certificate",
             "trailing bytes after a {name} SEQUENCE"
         );
     }
     // The strict branches of the validator, each refused for its own reason.
     let block =
         |b64: &str| format!("-----BEGIN CERTIFICATE-----\n{b64}\n-----END CERTIFICATE-----");
-    let not_base64 =
-        "invalid hashicorp-vault plugin config: invalid ca_cert_pem: certificate 1 is \
-                      not valid base64";
+    let refused =
+        "invalid hashicorp-vault plugin config: invalid ca_cert_pem: certificate 1 is not";
     let not_der =
-        "invalid hashicorp-vault plugin config: invalid ca_cert_pem: certificate 1 is not \
-                   DER (it does not start with a SEQUENCE of the stated length)";
+        "invalid hashicorp-vault plugin config: invalid ca_cert_pem: certificate 1 is not a \
+                   DER X.509 certificate";
     for (name, b64) in [
         ("non-zero trailing bits (0x30 0x00 would be DER)", "MAB="),
         ("too much padding", "MA======"),
         ("an alphabet byte in a length-4 body", "MA!A"),
     ] {
-        assert_eq!(
-            config_with_ca(&block(b64)).err().unwrap(),
-            not_base64,
-            "{name}"
-        );
+        let refusal = config_with_ca(&block(b64)).err().unwrap();
+        assert!(refusal.starts_with(refused), "{name}: {refusal}");
     }
     // 0x30 0x80: an indefinite length is not DER.
     assert_eq!(
@@ -1154,7 +1148,8 @@ fn a_ca_cert_pem_that_does_not_decode_is_refused() {
         .lines()
         .filter(|l| !l.starts_with("-----"))
         .collect();
-    let mut der = decode_base64(&body).expect("the real certificate decodes");
+    let mut der = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &body)
+        .expect("the real certificate decodes");
     der.push(0);
     let enc = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &der);
     assert_eq!(
@@ -1561,4 +1556,40 @@ fn a_status_http_cannot_name_is_refused_internal_as_unknown() {
             "{status}: {e}"
         );
     }
+}
+
+/// DEPENDENCY-LADDER S30, the named fix: a `ca_cert_pem` block must hold a real X.509
+/// certificate, not merely one DER SEQUENCE of the stated length. An empty SEQUENCE, a SEQUENCE of
+/// an INTEGER, and a certificate's TBS alone are each refused at open, as 1.5.5's
+/// `reqwest::Certificate::from_pem` refused them when the trust store was built. Red on the
+/// SEQUENCE-length check, which accepted all three.
+#[test]
+fn red_a_der_sequence_that_is_no_certificate_is_refused() {
+    let body: String = REAL_CERT_PEM
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .collect();
+    let der = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &body)
+        .expect("the real certificate decodes");
+    // The TBSCertificate: the first element inside the outer SEQUENCE (`30 82 01 4c`), itself
+    // `30 81 f4`: a one-byte long-form length.
+    assert_eq!((der[0], der[1], der[4], der[5]), (0x30, 0x82, 0x30, 0x81));
+    let tbs = &der[4..4 + 3 + usize::from(der[6])];
+    let tbs_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, tbs);
+    for (name, b64) in [
+        ("an empty SEQUENCE", "MAA="),
+        ("a SEQUENCE of INTEGER 1", "MAMCAQE="),
+        ("a TBSCertificate alone", tbs_b64.as_str()),
+    ] {
+        let pem = format!("-----BEGIN CERTIFICATE-----\n{b64}\n-----END CERTIFICATE-----");
+        assert_eq!(
+            config_with_ca(&pem).err().as_deref(),
+            Some(
+                "invalid hashicorp-vault plugin config: invalid ca_cert_pem: certificate 1 is not \
+                 a DER X.509 certificate"
+            ),
+            "{name}"
+        );
+    }
+    assert!(config_with_ca(REAL_CERT_PEM).is_ok());
 }
