@@ -20,7 +20,7 @@ use std::cell::RefCell;
 
 use super::{parse_config, Exchange, Exchanged, Request, Response, VaultClient};
 use busbar_contract::secret::SecretErrorKind;
-use zeroize::Zeroizing;
+use busbar_contract::secure::SecureVec;
 
 const TOKEN: &[u8] = b"s.CANARY-TOKEN-7f3a";
 const VALUE: &str = "CANARY-VALUE-91c2";
@@ -134,7 +134,7 @@ fn a_resolve_wipes_token_body_siblings_and_the_returned_material() {
     let settings = settings("k");
     let observed = probe::Probe::start();
     let client = client();
-    let material = Zeroizing::new(
+    let material = SecureVec::from(
         client
             .resolve_with(&settings, &exchange, Watching)
             .unwrap()
@@ -161,7 +161,7 @@ fn a_non_string_field_wipes_its_tree_and_its_rendered_material() {
     let settings = settings("other");
     let observed = probe::Probe::start();
     let client = client();
-    let material = Zeroizing::new(
+    let material = SecureVec::from(
         client
             .resolve_with(&settings, &exchange, Watching)
             .unwrap()
@@ -196,7 +196,7 @@ fn an_object_field_wipes_its_decoded_keys_and_rendered_number() {
     let settings = settings("cred");
     let observed = probe::Probe::start();
     let client = client();
-    let material = Zeroizing::new(
+    let material = SecureVec::from(
         client
             .resolve_with(&settings, &exchange, Watching)
             .unwrap()
@@ -311,7 +311,7 @@ fn escaped_strings_and_duplicate_subtrees_are_wiped_on_release() {
     let settings = settings("k");
     let observed = probe::Probe::start();
     let client = client();
-    let material = Zeroizing::new(
+    let material = SecureVec::from(
         client
             .resolve_with(&settings, &exchange, Watching)
             .unwrap()
