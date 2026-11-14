@@ -477,7 +477,7 @@ dependencies = [
 [[package]]
 name = "busbar-transport-http"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=821ba814ceab50ee5883deb252e115a634ad7e6c#821ba814ceab50ee5883deb252e115a634ad7e6c"
+source = "git+https://github.com/GetBusbar/busbar-transport-http?rev=a960a9ad59011ea743b485bc375d053fc466d408#a960a9ad59011ea743b485bc375d053fc466d408"
 dependencies = [
  "busbar-contract",
  "bytes",
