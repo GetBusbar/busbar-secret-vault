@@ -26,7 +26,7 @@
 //!
 //! - `{ "path": "kv/data/openai#api_key" }` — the `#field` suffix; `path` is split on the LAST `#`.
 //! - `{ "path": "kv/data/openai", "field": "api_key" }` — two keys. When both are given, `field`
-//!   wins (see [`parse_reference`]).
+//!   wins (see [`reference_of`]).
 //!
 //! ## Sans-IO
 //!
@@ -58,6 +58,7 @@
 use busbar_contract::abi::sdk::conn::ConnFailure;
 use busbar_contract::abi::sdk::cred::{self, Cred, Held, SelectedJson, SettingsValue};
 use busbar_contract::secret::{SecretModuleError, SecretResult};
+use std::borrow::Cow;
 use std::sync::Arc;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -305,9 +306,9 @@ fn addr_is_a_server_url(addr: &str) -> bool {
 ///
 /// # Errors
 /// [`SecretErrorKind::Invalid`](busbar_contract::secret::SecretErrorKind::Invalid), naming what is missing.
-pub(crate) fn parse_reference(
+fn reference_of(
     settings: &serde_json::Map<String, serde_json::Value>,
-) -> SecretResult<(String, String)> {
+) -> SecretResult<(&str, &str)> {
     let path = settings
         .get("path")
         .and_then(|v| v.as_str())
@@ -315,9 +316,7 @@ pub(crate) fn parse_reference(
             SecretModuleError::invalid("missing or non-string `path` in secret reference settings")
         })?;
     if path.trim().is_empty() {
-        return Err(SecretModuleError::invalid(
-            "`path` in secret reference settings must not be blank",
-        ));
+        return Err(blank_path());
     }
     if let Some(other) = settings
         .keys()
@@ -328,29 +327,129 @@ pub(crate) fn parse_reference(
              and settings.field (fail-closed)"
         )));
     }
-
-    if let Some(field) = settings.get("field") {
-        let field = field.as_str().ok_or_else(|| {
+    let field = match settings.get("field") {
+        None => None,
+        Some(field) => Some(field.as_str().ok_or_else(|| {
             SecretModuleError::invalid("`field` in secret reference settings must be a string")
-        })?;
+        })?),
+    };
+    split_reference(path, field)
+}
+
+/// [`reference_of`], owned: the parts the tests compare.
+#[cfg(test)]
+pub(crate) fn parse_reference(
+    settings: &serde_json::Map<String, serde_json::Value>,
+) -> SecretResult<(String, String)> {
+    reference_of(settings).map(|(path, field)| (path.to_owned(), field.to_owned()))
+}
+
+/// The refusal of a blank `path`.
+fn blank_path() -> SecretModuleError {
+    SecretModuleError::invalid("`path` in secret reference settings must not be blank")
+}
+
+/// The `(vault_path, field)` a reference of `path` and the optional `field` key names, judged as
+/// [`reference_of`] judges them once their shapes are known: borrowed, never copied.
+fn split_reference<'a>(path: &'a str, field: Option<&'a str>) -> SecretResult<(&'a str, &'a str)> {
+    if path.trim().is_empty() {
+        return Err(blank_path());
+    }
+    if let Some(field) = field {
         if field.trim().is_empty() {
             return Err(SecretModuleError::invalid(
                 "`field` in secret reference settings must not be blank",
             ));
         }
-        return Ok((path.to_string(), field.to_string()));
+        return Ok((path, field));
     }
-
     match path.rsplit_once('#') {
-        Some((p, f)) if p.trim().is_empty() && !f.is_empty() => Err(SecretModuleError::invalid(
-            "`path` in secret reference settings must not be blank",
-        )),
-        Some((p, f)) if !p.is_empty() && !f.trim().is_empty() => Ok((p.to_string(), f.to_string())),
+        Some((p, f)) if p.trim().is_empty() && !f.is_empty() => Err(blank_path()),
+        Some((p, f)) if !p.is_empty() && !f.trim().is_empty() => Ok((p, f)),
         _ => Err(SecretModuleError::invalid(format!(
             "vault secret reference must name a field to extract: either add a `field` key, or \
              suffix `path` with `#<field>` (e.g. \"kv/data/openai#api_key\"); got path {path:?}"
         ))),
     }
+}
+
+/// The common reference shape read in place: an object whose every member is `path` or `field`
+/// (escaped spellings included) with a string value, `path` present, the last of equal keys
+/// winning (as the SDK's map keeps it). Unescaped values are borrowed from `settings`. ANY other
+/// shape, and every malformed document, answers `None`, and the caller takes the SDK map path, so
+/// every refusal and every accepted answer is the map path's own.
+fn borrowed_reference(settings: &[u8]) -> Option<(Cow<'_, str>, Option<Cow<'_, str>>)> {
+    use serde::de::{DeserializeSeed, Deserializer as _, Error as _, MapAccess, Visitor};
+    use std::fmt;
+
+    #[derive(Clone, Copy)]
+    enum Key {
+        Path,
+        Field,
+    }
+    struct KeySeed;
+    impl<'de> DeserializeSeed<'de> for KeySeed {
+        type Value = Key;
+        fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Key, D::Error> {
+            d.deserialize_str(self)
+        }
+    }
+    impl Visitor<'_> for KeySeed {
+        type Value = Key;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("`path` or `field`")
+        }
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Key, E> {
+            match v {
+                "path" => Ok(Key::Path),
+                "field" => Ok(Key::Field),
+                _ => Err(E::custom("other key")),
+            }
+        }
+    }
+    struct Text;
+    impl<'de> DeserializeSeed<'de> for Text {
+        type Value = Cow<'de, str>;
+        fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+            d.deserialize_str(self)
+        }
+    }
+    impl<'de> Visitor<'de> for Text {
+        type Value = Cow<'de, str>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a string")
+        }
+        fn visit_borrowed_str<E: serde::de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+            Ok(Cow::Borrowed(v))
+        }
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(Cow::Owned(v.to_owned()))
+        }
+    }
+    type Parts<'de> = (Cow<'de, str>, Option<Cow<'de, str>>);
+    struct Reference;
+    impl<'de> Visitor<'de> for Reference {
+        type Value = Parts<'de>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a reference object")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let (mut path, mut field) = (None, None);
+            while let Some(key) = map.next_key_seed(KeySeed)? {
+                let value = map.next_value_seed(Text)?;
+                match key {
+                    Key::Path => path = Some(value),
+                    Key::Field => field = Some(value),
+                }
+            }
+            path.map(|p| (p, field))
+                .ok_or_else(|| A::Error::custom("no path"))
+        }
+    }
+    let mut de = serde_json::Deserializer::from_slice(settings);
+    let parts = (&mut de).deserialize_map(Reference).ok()?;
+    de.end().ok()?;
+    Some(parts)
 }
 
 /// ONE framed http request, as the plugin hands it to the host's exchange. The token rides as a
@@ -367,7 +466,7 @@ pub(crate) struct Request {
     /// Carries no secret.
     pub target: String,
     /// The head fields: `X-Vault-Token`.
-    pub fields: Vec<(&'static str, Cred)>,
+    pub fields: [(&'static str, Cred); 1],
     /// The connect + total timeout, in milliseconds.
     pub timeout_ms: u64,
     /// The extra trusted root (PEM) the need's `trust_from` names; `None` = the public roots.
@@ -440,6 +539,9 @@ pub(crate) trait Exchange {
 /// once at `open` (and at `refresh`) and reused for every `resolve`.
 pub(crate) struct VaultClient {
     addr: String,
+    /// The target of `{addr}/v1/`, which a plain path's target extends (see
+    /// [`VaultClient::plain_target`]); `None` parses every request URL.
+    target_prefix: Option<Box<str>>,
     token: Cred,
     timeout_secs: u64,
     ca_cert_pem: Option<Arc<Zeroizing<String>>>,
@@ -459,8 +561,10 @@ impl VaultClient {
     /// The client for `cfg`, with the token material the kernel resolved.
     #[must_use]
     pub fn new(cfg: &VaultConfig, token: &[u8]) -> Self {
+        let addr = base_addr(&cfg.addr);
         Self {
-            addr: base_addr(&cfg.addr),
+            target_prefix: target_prefix(&addr),
+            addr,
             token: Cred::captured(Zeroizing::new(token.to_vec())),
             timeout_secs: cfg.timeout_secs,
             ca_cert_pem: cfg
@@ -473,7 +577,27 @@ impl VaultClient {
     /// The URL a read of `vault_path` goes to.
     #[must_use]
     pub fn url(&self, vault_path: &str) -> String {
-        format!("{}/v1/{}", self.addr, vault_path.trim_start_matches('/'))
+        let path = vault_path.trim_start_matches('/');
+        let mut url = String::with_capacity(self.addr.len() + "/v1/".len() + path.len());
+        url.push_str(&self.addr);
+        url.push_str("/v1/");
+        url.push_str(path);
+        url
+    }
+
+    /// The request target of `vault_path` without a URL parse, when the parse could only append
+    /// it: `vault_path` (its leading slashes trimmed, as [`VaultClient::url`] trims them) is
+    /// plain, and `addr`'s own `{addr}/v1/` target is known. `None` sends it to the parser.
+    fn plain_target(&self, vault_path: &str) -> Option<String> {
+        let prefix = self.target_prefix.as_deref()?;
+        let path = vault_path.trim_start_matches('/');
+        if !is_plain_path(path) {
+            return None;
+        }
+        let mut target = String::with_capacity(prefix.len() + path.len());
+        target.push_str(prefix);
+        target.push_str(path);
+        Some(target)
     }
 
     /// The one request a read of `vault_path` sends. Its `target` is the path and query of
@@ -484,23 +608,19 @@ impl VaultClient {
     /// [`SecretErrorKind::Internal`](busbar_contract::secret::SecretErrorKind::Internal): the request URL is not a valid URL.
     pub fn request(&self, vault_path: &str) -> SecretResult<Request> {
         let url = self.url(vault_path);
-        let target = url::Url::parse(&url)
-            .and_then(|parsed| {
-                if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-                    return Err(url::ParseError::RelativeUrlWithoutBase);
-                }
-                Ok(parsed[url::Position::BeforePath..url::Position::AfterQuery].to_owned())
-            })
-            .map_err(|cause| {
+        let target = match self.plain_target(vault_path) {
+            Some(target) => target,
+            None => parsed_target(&url).map_err(|cause| {
                 SecretModuleError::internal(format!(
                     "request to Vault ({url}) failed: the request URL is not a valid URL: {cause}"
                 ))
-            })?;
+            })?,
+        };
         Ok(Request {
             method: "GET",
             url,
             target,
-            fields: vec![("X-Vault-Token", self.token.clone())],
+            fields: [("X-Vault-Token", self.token.clone())],
             timeout_ms: self.timeout_secs.saturating_mul(1000),
             trust_pem: self.ca_cert_pem.clone(),
             body_cap: MAX_VAULT_RESPONSE_BYTES + 1,
@@ -513,19 +633,80 @@ impl VaultClient {
         settings: &serde_json::Map<String, serde_json::Value>,
         exchange: &dyn Exchange,
     ) -> Option<SecretResult<Held<Vec<u8>>>> {
-        let (path, field) = match parse_reference(settings) {
-            Ok(r) => r,
-            Err(e) => return Some(Err(e)),
-        };
-        let request = match self.request(&path) {
+        match reference_of(settings) {
+            Ok((path, field)) => self.resolve_split(path, field, exchange),
+            Err(e) => Some(Err(e)),
+        }
+    }
+
+    /// Resolve the reference of `path` and the optional `field` key (both already known to be
+    /// strings, with no other setting) through `exchange`: `None` while the exchange is pending.
+    pub(crate) fn resolve_parts(
+        &self,
+        path: &str,
+        field: Option<&str>,
+        exchange: &dyn Exchange,
+    ) -> Option<SecretResult<Held<Vec<u8>>>> {
+        match split_reference(path, field) {
+            Ok((path, field)) => self.resolve_split(path, field, exchange),
+            Err(e) => Some(Err(e)),
+        }
+    }
+
+    fn resolve_split(
+        &self,
+        path: &str,
+        field: &str,
+        exchange: &dyn Exchange,
+    ) -> Option<SecretResult<Held<Vec<u8>>>> {
+        let request = match self.request(path) {
             Ok(r) => r,
             Err(e) => return Some(Err(e)),
         };
         match exchange.exchange(&request) {
             Exchanged::Pending => None,
-            Exchanged::Done(result) => Some(judge(&path, &field, &request.url, result)),
+            Exchanged::Done(result) => Some(judge(path, field, &request.url, result)),
         }
     }
+}
+
+/// The target `url` names as the `url` crate parses it: its path and query.
+fn parsed_target(url: &str) -> Result<String, url::ParseError> {
+    let parsed = url::Url::parse(url)?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(url::ParseError::RelativeUrlWithoutBase);
+    }
+    Ok(parsed[url::Position::BeforePath..url::Position::AfterQuery].to_owned())
+}
+
+/// The target `{addr}/v1/` parses to, when it is a plain prefix a [plain](is_plain_path) path
+/// only extends: an `http(s)` URL with a host, no query, no fragment, its path ending `/v1/`.
+fn target_prefix(addr: &str) -> Option<Box<str>> {
+    let mut probe = String::with_capacity(addr.len() + "/v1/".len());
+    probe.push_str(addr);
+    probe.push_str("/v1/");
+    let parsed = url::Url::parse(&probe).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || !parsed.path().ends_with("/v1/")
+    {
+        return None;
+    }
+    Some(parsed.path().into())
+}
+
+/// Whether the `url` crate's parse of `{addr}/v1/{path}` can only append `path` to the prefix
+/// target, byte for byte: `path` holds only unreserved bytes (ASCII letters and digits, `-`, `_`,
+/// `.`, `~`) and `/`, none of which it rewrites, percent-encodes, or treats as a query or a
+/// fragment, and no segment is made only of dots (`.` and `..` are dropped or pop a segment).
+fn is_plain_path(path: &str) -> bool {
+    path.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/'))
+        && path
+            .split('/')
+            .all(|segment| segment.is_empty() || segment.bytes().any(|b| b != b'.'))
 }
 
 /// `addr` with any userinfo removed: the host strips it from the dial target as a credential, so it
@@ -684,6 +865,10 @@ mod audit_tests;
 #[cfg(test)]
 #[path = "tests/custody_support.rs"]
 mod custody_support;
+
+#[cfg(test)]
+#[path = "tests/fast_path_tests.rs"]
+mod fast_path_tests;
 
 /// The validated entry and generated registration descriptor.
 pub use door::{door, MACRO_DOOR};
