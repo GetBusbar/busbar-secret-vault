@@ -118,18 +118,14 @@ pub const STATEMENT: Statement = Statement {
 /// The token material `secrets` lends, required non-empty and free of control characters (every C0
 /// control but TAB, and DEL: RFC 9110 field values cannot carry them, so no `X-Vault-Token` header
 /// could).
-fn token<'a>(secrets: &[&'a [u8]]) -> Result<&'a [u8], String> {
+fn token<'a>(secrets: &[&'a [u8]]) -> Result<&'a [u8], &'static str> {
     match secrets.first() {
-        Some(t) if t.iter().any(|&b| (b < 0x20 && b != b'\t') || b == 0x7F) => Err(format!(
-            "invalid hashicorp-vault plugin config: `{}` resolved to material with a control \
+        Some(t) if t.iter().any(|&b| (b < 0x20 && b != b'\t') || b == 0x7F) => Err(
+            "invalid hashicorp-vault plugin config: `token` resolved to material with a control \
              character (such as CR, LF or NUL), which cannot be sent as the X-Vault-Token header",
-            crate::TOKEN_KEY
-        )),
+        ),
         Some(t) if !t.is_empty() => Ok(*t),
-        _ => Err(format!(
-            "invalid hashicorp-vault plugin config: `{}` resolved to no secret material",
-            crate::TOKEN_KEY
-        )),
+        _ => Err("invalid hashicorp-vault plugin config: `token` resolved to no secret material"),
     }
 }
 
@@ -188,10 +184,14 @@ type FramedRequest = (sdk::Request, Vec<sdk::SealedField>);
 
 fn framed(request: &Request) -> (u32, impl FnOnce() -> Result<FramedRequest, String> + '_) {
     (need_for(request), move || {
-        Ok((
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "config: a secret resolves at open or reload, not per request, and the SDK request owns its bytes (wiped on drop), so the borrowed request is copied once"
+        )]
+        let framed = (
             sdk::Request {
                 method: request.method.as_bytes().to_vec(),
-                target: request.target.clone().into_bytes(),
+                target: request.target.as_bytes().to_vec(),
                 fields: Vec::new(),
                 body: Vec::new(),
                 timeout_ms: request.timeout_ms,
@@ -201,7 +201,8 @@ fn framed(request: &Request) -> (u32, impl FnOnce() -> Result<FramedRequest, Str
                 .iter()
                 .map(|(name, value)| (0, name.as_bytes().to_vec(), value.field()))
                 .collect(),
-        ))
+        );
+        Ok(framed)
     })
 }
 
