@@ -57,9 +57,10 @@
 use busbar_contract::abi::sdk::conn::ConnFailure;
 use busbar_contract::abi::sdk::cred::{self, Cred, Held, SelectedJson, SettingsValue};
 use busbar_contract::secret::{SecretModuleError, SecretResult};
+use busbar_contract::secure::{SecureString, SecureVec};
 use std::borrow::Cow;
 use std::sync::Arc;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroize;
 
 // busbar:request-path
 mod cold;
@@ -446,7 +447,7 @@ pub(crate) struct Request {
     /// The connect + total timeout, in milliseconds.
     pub timeout_ms: u64,
     /// The extra trusted root (PEM) the need's `trust_from` names; `None` = the public roots.
-    pub trust_pem: Option<Arc<Zeroizing<String>>>,
+    pub trust_pem: Option<Arc<SecureString>>,
     /// The body cap supplied to the bounded host exchange; one byte over the accepted material
     /// limit distinguishes a complete at-limit response from an oversized response.
     pub body_cap: usize,
@@ -520,7 +521,7 @@ pub(crate) struct VaultClient {
     target_prefix: Option<Box<str>>,
     token: Cred,
     timeout_secs: u64,
-    ca_cert_pem: Option<Arc<Zeroizing<String>>>,
+    ca_cert_pem: Option<Arc<SecureString>>,
 }
 
 impl std::fmt::Debug for VaultClient {
@@ -541,12 +542,12 @@ impl VaultClient {
         Self {
             target_prefix: target_prefix(&addr),
             addr,
-            token: Cred::captured(Zeroizing::new(token.to_vec())),
+            token: Cred::captured(SecureVec::from(token)),
             timeout_secs: cfg.timeout_secs,
             ca_cert_pem: cfg
                 .ca_cert_pem
                 .as_ref()
-                .map(|pem| Arc::new(Zeroizing::new(pem.clone()))),
+                .map(|pem| Arc::new(SecureString::from(pem.as_str()))),
         }
     }
 
