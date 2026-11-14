@@ -321,7 +321,6 @@ fn an_unbuilt_exchange_is_a_non_retryable_wiring_fault() {
 /// no details, no kept or denied response-head fields and no timeout of its own (the request's and
 /// the host's call deadline govern): only its trust source differs.
 #[test]
-#[allow(unsafe_code)]
 fn each_need_carries_no_auth_details_head_fields_or_timeout_of_its_own() {
     for (n, trust) in [
         (need(NONE), None),
