@@ -183,25 +183,7 @@ fn need_for(request: &Request) -> u32 {
 type FramedRequest = (sdk::Request, Vec<sdk::SealedField>);
 
 fn framed(request: &Request) -> (u32, impl FnOnce() -> Result<FramedRequest, String> + '_) {
-    (need_for(request), move || {
-        // Config: a secret resolves at open or reload, not per request, and the SDK request owns
-        // its bytes (wiped on drop), so the borrowed request is copied once.
-        let mut fields = Vec::with_capacity(request.fields.len());
-        for (name, value) in &request.fields {
-            fields.push((0, Vec::from(name.as_bytes()), value.field()));
-        }
-        let framed = (
-            sdk::Request {
-                method: Vec::from(request.method.as_bytes()),
-                target: Vec::from(request.target.as_bytes()),
-                fields: Vec::new(),
-                body: Vec::new(),
-                timeout_ms: request.timeout_ms,
-            },
-            fields,
-        );
-        Ok(framed)
-    })
+    (need_for(request), move || Ok(crate::cold::frame(request)))
 }
 
 impl Exchange for HostExchange<'_> {
