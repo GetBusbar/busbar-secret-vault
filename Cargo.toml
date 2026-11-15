@@ -51,11 +51,11 @@ large_stack_arrays = "deny"
 large_futures = "deny"
 
 [workspace.dependencies]
-busbar-contract = { git = "https://github.com/GetBusbar/busbar", rev = "2d9b116a0ba4233ae7c44d5f2a49d7160189e5ca" }
-busbar-plugin-loader = { git = "https://github.com/GetBusbar/busbar", rev = "2d9b116a0ba4233ae7c44d5f2a49d7160189e5ca" }
-"busbar-core-connector" = { "features" = ["test-support"], "git" = "https://github.com/GetBusbar/busbar", "rev" = "2d9b116a0ba4233ae7c44d5f2a49d7160189e5ca" }
-"busbar-transport-http" = { "git" = "https://github.com/GetBusbar/busbar-transport-http", "rev" = "746f04b78254500bc1f333aca31080dc0626ac48" }
-"busbar-transport-tcp" = { "git" = "https://github.com/GetBusbar/busbar-transport-tcp", "rev" = "60f34f527022720af339f10ff26c35ef1baecd23" }
+busbar-contract = { git = "https://github.com/GetBusbar/busbar", rev = "436e0bcb43ac96e9330cc59bbbeadd9f1aff4ad2" }
+busbar-plugin-loader = { git = "https://github.com/GetBusbar/busbar", rev = "436e0bcb43ac96e9330cc59bbbeadd9f1aff4ad2" }
+"busbar-core-connector" = { "features" = ["test-support"], "git" = "https://github.com/GetBusbar/busbar", "rev" = "436e0bcb43ac96e9330cc59bbbeadd9f1aff4ad2" }
+"busbar-transport-http" = { "git" = "https://github.com/GetBusbar/busbar-transport-http", "rev" = "89a92f1b5631f9504d6919bfe40541771278c9a2" }
+"busbar-transport-tcp" = { "git" = "https://github.com/GetBusbar/busbar-transport-tcp", "rev" = "ff3f210914e5a4c7535ee019ec29a6342ff8678a" }
 # busbar's root [workspace.dependencies], third-party rows, at 767e236d8b98e04805366b11dac31446d7723dba
 arc-swap = "1"
 async-trait = "0.1"
@@ -133,7 +133,7 @@ url = "2"
 webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["std", "ring"] }
 webpki-roots = "1"
 zeroize = "1"
-"busbar-kernel" = { "git" = "https://github.com/GetBusbar/busbar", "rev" = "2d9b116a0ba4233ae7c44d5f2a49d7160189e5ca" }
+"busbar-kernel" = { "git" = "https://github.com/GetBusbar/busbar", "rev" = "436e0bcb43ac96e9330cc59bbbeadd9f1aff4ad2" }
 "metrics-exporter-prometheus" = { "default-features" = false, "version" = "0.18.3" }
 "serde_yaml" = { "package" = "serde_yaml_ng", "version" = "0.10" }
 "tikv-jemalloc-ctl" = "0.6"
@@ -160,5 +160,5 @@ ulid = "1"
 # Core's YAML forks (busbar Cargo.toml [patch.crates-io]): busbar-contract's yaml facade sets their
 # serde_yaml-compatibility options, and a patch is effective only at the consuming workspace root.
 [patch.crates-io]
-serde-saphyr = { git = "https://github.com/MattJackson/serde-saphyr", rev = "61b12ca45482dbecb3b8461ead62ae05d3777493" }
-granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "8c5ec50275a0056501615a039ca1a8e6be103da3" }
+serde-saphyr = { git = "https://github.com/MattJackson/serde-saphyr", rev = "a94d2da01a448d348b5d14945e29192e511b8452" }
+granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "d31e9292a0be49de7d3a85ee07555bb9d0afce20" }

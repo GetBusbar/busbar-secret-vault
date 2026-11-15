@@ -804,9 +804,14 @@ fn a_ca_that_is_not_a_trust_anchor_refuses_the_actual_open_before_any_request() 
         .to_string();
         let dispatcher = dispatcher();
         let plugin = plugin(&dispatcher, leg, "vault-rejected-ca");
-        assert_eq!(
-            validate(&plugin, settings.as_bytes()).outcome,
-            Outcome::Ready
+        // The plugin now judges the CA bundle at validate (webpki anchor check); open still
+        // reaches the host, which refuses the CA with its own text.
+        let validated = validate(&plugin, settings.as_bytes());
+        assert_eq!(validated.outcome, Outcome::Failed, "{validated:?}");
+        let validate_text = String::from_utf8(validated.error.unwrap()).unwrap();
+        assert!(
+            validate_text.contains("is not a DER X.509 certificate"),
+            "{validate_text}"
         );
         let opened = open(&plugin, settings.as_bytes());
         assert_eq!(opened.outcome, Outcome::Failed, "{opened:?}");
