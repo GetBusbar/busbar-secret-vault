@@ -6,13 +6,13 @@
 
 use busbar_contract::abi::mechanism::door::REWRITE_ALIAS;
 use busbar_contract::abi::mechanism::rendering::read;
-use busbar_plugin_loader::dispatch::LinkedRow;
+use busbar_plugin_test::rendering_of;
 
 #[test]
 fn the_statement_states_the_module_alias_and_nothing_else() {
-    let row =
-        LinkedRow::of(busbar_secret_vault::door).expect("the linked door states its Statement");
-    let rewrites = read(&row.statement)
+    let statement =
+        rendering_of(busbar_secret_vault::door).expect("the linked door states its Statement");
+    let rewrites = read(&statement)
         .expect("the Statement rendering reads back")
         .rewrites;
     assert_eq!(

@@ -5,6 +5,7 @@ use busbar_plugin_loader::dispatch::kinds::secret::Secret;
 use busbar_plugin_loader::dispatch::{
     load_dropped, load_linked, Bind, ConnTable, Dispatcher, LinkedRow, NoSink,
 };
+use busbar_plugin_test::{Host, Image, Mutant, Refused};
 use std::sync::Arc;
 fn bind(d: &Dispatcher) -> Bind {
     Bind {
@@ -17,37 +18,27 @@ fn bind(d: &Dispatcher) -> Bind {
 }
 // These negative inputs retain this product's actual Statement and operation table. Only the
 // numerical ABI/layout declaration or version string is changed; no plugin behavior is copied.
-extern "C" fn metadata_door<const CASE: usize>(
-) -> *const busbar_contract::abi::mechanism::door::Door {
-    use busbar_contract::abi::mechanism::door::{Door, Statement};
-    static DOORS: [std::sync::OnceLock<usize>; 5] = [const { std::sync::OnceLock::new() }; 5];
-    *DOORS[CASE].get_or_init(|| {
-        let mut parts = busbar_secret_vault::door().parts();
-        let kind = busbar_contract::abi::mechanism::KindCode::Secret;
-        match CASE {
-            0 => parts.kind_abi = kind.abi_version() + 1,
-            1 => parts.kind_abi = kind.abi_version().wrapping_sub(1),
-            2 => parts.layout = kind.layout_fingerprint() ^ 1,
-            3 => parts.layout = 0,
-            4 => {
-                // SAFETY: the actual product's immutable Statement and all nested ranges are static.
-                let statement = unsafe { parts.statement.read_unaligned() };
-                const OTHER: &str = "0.0.0-conformance-restated";
-                parts.statement = Box::leak(Box::new(Statement {
-                    version: busbar_contract::abi::mechanism::call::AbiStr {
-                        ptr: OTHER.as_ptr(),
-                        len: OTHER.len(),
-                    },
-                    ..statement
-                }));
-            }
-            _ => unreachable!(),
-        }
-        // SAFETY: the actual product's full table and nested Statement ranges remain immutable
-        // and static. Changed metadata is deliberately invalid and judged before any operation.
-        let door = unsafe { Door::__from_parts(parts) };
-        Box::into_raw(Box::new(door)) as usize
-    }) as *const Door
+// Each is a `Mutant` of the actual door (SDK-SAFE-TEST-HOST 3.4): nothing is forged by hand.
+fn metadata_door() -> Mutant {
+    Mutant::of(busbar_secret_vault::door)
+}
+
+fn host() -> Host {
+    Host::new(busbar_contract::services::test_caller_binding())
+}
+
+/// Why the facade's host refused to load `image` through the loader's real admission (`None`: it
+/// loaded). An `Image::mutant` is admitted as a linked row whose Statement is first rendered from
+/// the forged door itself, the rendering the pack takes, so its refusal is the pack's; the facade
+/// has no row rendering a mutant alone.
+fn load_refusal(
+    host: &Host,
+    image: Image<Secret>,
+) -> Option<busbar_plugin_loader::dispatch::LoadError> {
+    match host.open(image, "vault-metadata", b"{}").err() {
+        Some(Refused::Load(refused)) => Some(refused),
+        _ => None,
+    }
 }
 
 fn metadata_image() -> std::path::PathBuf {
@@ -61,7 +52,6 @@ fn metadata_image() -> std::path::PathBuf {
 
 #[test]
 fn the_actual_kind_abi_is_checked_by_pack_linked_and_dropped_origins() {
-    use busbar_contract::abi::sdk::door::RawDoorFn;
     use busbar_plugin_loader::dispatch::LoadError;
     let kind = busbar_contract::abi::mechanism::KindCode::Secret;
     let host = kind.abi_version();
@@ -70,25 +60,29 @@ fn the_actual_kind_abi_is_checked_by_pack_linked_and_dropped_origins() {
         Default::default(),
         busbar_contract::services::test_caller_binding(),
     );
+    let h = self::host();
     let honest = LinkedRow::of(busbar_secret_vault::door).expect("actual Statement");
     let _ = load_linked::<Secret>(&honest, bind(&d)).expect("honest linked twin");
     let _ = load_dropped::<Secret>(&metadata_image(), &honest.statement, bind(&d))
         .expect("honest dropped twin");
     for (door, abi) in [
-        (metadata_door::<0> as RawDoorFn, host + 1),
-        (metadata_door::<1>, host.wrapping_sub(1)),
+        (
+            Image::<Secret>::mutant(metadata_door().kind_abi(host + 1)),
+            host + 1,
+        ),
+        (
+            Image::<Secret>::mutant(metadata_door().kind_abi(host.wrapping_sub(1))),
+            host.wrapping_sub(1),
+        ),
     ] {
         let want = LoadError::KindAbi {
             kind,
             door: abi,
             host,
         };
-        let packed = busbar_plugin_loader::dispatch::load::rendering_of_raw(door)
-            .expect_err("pack refuses another ABI");
+        let packed = load_refusal(&h, door.clone()).expect("pack refuses another ABI");
         assert_eq!(packed, want);
-        let linked = LinkedRow::of_raw(door)
-            .and_then(|row| load_linked::<Secret>(&row, bind(&d)).map(|_| ()))
-            .expect_err("linked refuses another ABI");
+        let linked = load_refusal(&h, door).expect("linked refuses another ABI");
         assert_eq!(linked, want);
         assert!(linked.to_string().contains("rebuild"));
         let mut statement = honest.statement.clone();
@@ -105,7 +99,6 @@ fn the_actual_kind_abi_is_checked_by_pack_linked_and_dropped_origins() {
 
 #[test]
 fn the_actual_kind_layout_is_checked_under_honest_and_own_rows() {
-    use busbar_contract::abi::sdk::door::RawDoorFn;
     use busbar_plugin_loader::dispatch::LoadError;
     let kind = busbar_contract::abi::mechanism::KindCode::Secret;
     let host = kind.layout_fingerprint();
@@ -114,15 +107,16 @@ fn the_actual_kind_layout_is_checked_under_honest_and_own_rows() {
         Default::default(),
         busbar_contract::services::test_caller_binding(),
     );
+    let h = self::host();
     let honest = LinkedRow::of(busbar_secret_vault::door).unwrap();
     let _ = load_linked::<Secret>(&honest, bind(&d)).unwrap();
     let _ = load_dropped::<Secret>(&metadata_image(), &honest.statement, bind(&d)).unwrap();
     for (door, stated) in [
-        (metadata_door::<2> as RawDoorFn, host ^ 1),
-        (metadata_door::<3>, 0),
+        (metadata_door().layout(host ^ 1), host ^ 1),
+        (metadata_door().layout(0), 0),
     ] {
-        let refusal = busbar_plugin_loader::dispatch::load::rendering_of_raw(door)
-            .expect_err("pack refuses incompatible layout");
+        let raw = Image::<Secret>::mutant(door);
+        let refusal = load_refusal(&h, raw.clone()).expect("pack refuses incompatible layout");
         let LoadError::KindLayout {
             kind: named,
             stated: said,
@@ -136,20 +130,11 @@ fn the_actual_kind_layout_is_checked_under_honest_and_own_rows() {
         assert!(refusal
             .to_string()
             .contains("rebuild against this busbar-contract"));
-        let row = LinkedRow {
-            statement: honest.statement.clone(),
-            door,
-        };
-        assert_eq!(
-            load_linked::<Secret>(&row, bind(&d)).map(|_| ()).err(),
-            Some(refusal.clone())
-        );
-        assert_eq!(
-            LinkedRow::of_raw(door)
-                .and_then(|row| load_linked::<Secret>(&row, bind(&d)).map(|_| ()))
-                .err(),
-            Some(refusal)
-        );
+        // The forged door under the actual door's honest Statement.
+        let row = Image::<Secret>::mutant_as(door, busbar_secret_vault::door);
+        assert_eq!(load_refusal(&h, row), Some(refusal.clone()));
+        // The forged door under its own rendered Statement.
+        assert_eq!(load_refusal(&h, raw), Some(refusal));
     }
 }
 
@@ -189,12 +174,13 @@ fn the_actual_statement_matches_each_row_manifest_and_restated_version() {
             .err(),
         Some(LoadError::StatementMismatch)
     );
-    let row = LinkedRow {
-        statement: honest.statement,
-        door: metadata_door::<4>,
-    };
+    // The actual door restating its version, under the actual door's honest Statement.
+    let row = Image::<Secret>::mutant_as(
+        metadata_door().version("0.0.0-conformance-restated"),
+        busbar_secret_vault::door,
+    );
     assert_eq!(
-        load_linked::<Secret>(&row, bind(&d)).map(|_| ()).err(),
+        load_refusal(&host(), row),
         Some(LoadError::StatementMismatch)
     );
 }
