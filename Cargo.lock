@@ -317,11 +317,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "busbar-plugin-test"
+version = "1.6.0"
+source = "git+https://github.com/GetBusbar/busbar?rev=dee8d92de9979c35756184bf5b430ebf5d9c3c16#dee8d92de9979c35756184bf5b430ebf5d9c3c16"
+dependencies = [
+ "busbar-contract",
+ "busbar-plugin-loader",
+]
+
+[[package]]
 name = "busbar-secret-vault"
 version = "1.6.0"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
+ "busbar-plugin-test",
  "http",
  "jsonschema",
  "reqwest",
@@ -339,6 +349,7 @@ version = "1.6.0"
 dependencies = [
  "busbar-contract",
  "busbar-plugin-loader",
+ "busbar-plugin-test",
  "busbar-secret-vault",
  "busbar-secret-vault-plugin",
  "serde_json",
