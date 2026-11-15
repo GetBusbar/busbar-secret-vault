@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "busbar-secret-vault"
+version = "1.6.0"
+publish = false            # linked into busbar at a pinned rev, or shipped as a signed tarball; never to crates.io
+edition = "2021"
+rust-version.workspace = true
+description = "The HashiCorp Vault source for busbar's kind:secret plugin family on the MIN-3 plugin ABI: reads a field out of a Vault KV v2 secret through the host's FETCH Need, authenticating with the custody-resolved X-Vault-Token."
+license = "Apache-2.0"
+
+[lib]
+# rlib only: the logic. A build that LINKS this crate registers `PLUGIN` (no symbol is exported from
+# here); the dropped-in cdylib is `busbar-secret-vault-plugin` (same repo), which exports it.
+crate-type = ["rlib"]
+
+[features]
+# Test-only (workspace test-only-features): the SDK host side the wire golden recorder drives this image over
+# (the plugin crate's tests/wire_golden.rs). Never in a release graph.
+golden = ["busbar-plugin-sdk/host"]
+
+[dependencies]
+# The ONE busbar crate a plugin names (rule 1a), selected by the tag named in `.busbar-ref` (currently
+# `engine-green`); Cargo.lock pins the resolved commit. Feature `json`: the SDK's JSON seam (DEP-3),
+# providing the borrowed decoder into a wiped buffer (`from_slice_borrowed`) and `to_writer` over `serde_json`.
+busbar-plugin-sdk = { workspace = true, features = ["json"] }
+serde = { workspace = true }
+# Dev/test compatibility oracle only (`borrowed_json_tests.rs`); production parsing uses `busbar-plugin-sdk::json`
+# and the in-crate iterative response scanner. Removal from the lockfile awaits `busbar-release plugin heal`.
+sonic-rs = { workspace = true }
+# The status rendering 1.5.5's errors printed ("503 Service Unavailable") and the `addr` check:
+# the same `http` crate 1.5.5 used. No I/O: the plugin never opens a socket.
+http = { workspace = true }
+# The request URL is built and normalised as 1.5.5's `url` crate did.
+url = { workspace = true }
+
+[dev-dependencies]
+# The settings schema is checked against the shapes the plugin accepts (dev-only, never in the closure).
+jsonschema = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(not(target_env = "msvc"))'.dev-dependencies]
+tikv-jemallocator = { workspace = true }
+
+[lints]
+workspace = true
