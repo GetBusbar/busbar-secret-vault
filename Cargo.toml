@@ -51,11 +51,9 @@ large_stack_arrays = "deny"
 large_futures = "deny"
 
 [workspace.dependencies]
-busbar-contract = { git = "https://github.com/GetBusbar/busbar", rev = "436e0bcb43ac96e9330cc59bbbeadd9f1aff4ad2" }
-busbar-plugin-loader = { git = "https://github.com/GetBusbar/busbar", rev = "436e0bcb43ac96e9330cc59bbbeadd9f1aff4ad2" }
-"busbar-core-connector" = { "features" = ["test-support"], "git" = "https://github.com/GetBusbar/busbar", "rev" = "436e0bcb43ac96e9330cc59bbbeadd9f1aff4ad2" }
-"busbar-transport-http" = { "git" = "https://github.com/GetBusbar/busbar-transport-http", "rev" = "89a92f1b5631f9504d6919bfe40541771278c9a2" }
-"busbar-transport-tcp" = { "git" = "https://github.com/GetBusbar/busbar-transport-tcp", "rev" = "ff3f210914e5a4c7535ee019ec29a6342ff8678a" }
+busbar-contract = { git = "https://github.com/GetBusbar/busbar", rev = "287afb3417d3576390e932759f76aba0b73c3e0c" }
+busbar-plugin-loader = { git = "https://github.com/GetBusbar/busbar", rev = "287afb3417d3576390e932759f76aba0b73c3e0c" }
+"busbar-core-connector" = { "features" = ["test-support"], "git" = "https://github.com/GetBusbar/busbar", "rev" = "287afb3417d3576390e932759f76aba0b73c3e0c" }
 # busbar's root [workspace.dependencies], third-party rows, at 767e236d8b98e04805366b11dac31446d7723dba
 arc-swap = "1"
 async-trait = "0.1"
@@ -133,7 +131,7 @@ url = "2"
 webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["std", "ring"] }
 webpki-roots = "1"
 zeroize = "1"
-"busbar-kernel" = { "git" = "https://github.com/GetBusbar/busbar", "rev" = "436e0bcb43ac96e9330cc59bbbeadd9f1aff4ad2" }
+"busbar-kernel" = { "git" = "https://github.com/GetBusbar/busbar", "rev" = "287afb3417d3576390e932759f76aba0b73c3e0c" }
 "metrics-exporter-prometheus" = { "default-features" = false, "version" = "0.18.3" }
 "serde_yaml" = { "package" = "serde_yaml_ng", "version" = "0.10" }
 "tikv-jemalloc-ctl" = "0.6"
@@ -160,5 +158,11 @@ ulid = "1"
 # Core's YAML forks (busbar Cargo.toml [patch.crates-io]): busbar-contract's yaml facade sets their
 # serde_yaml-compatibility options, and a patch is effective only at the consuming workspace root.
 [patch.crates-io]
+aws-lc-sys = { git = "https://github.com/MattJackson/aws-lc-sys", rev = "3469edb189e0cc2fab40e88f551713a828a5d867" }
+jobserver = { git = "https://github.com/MattJackson/jobserver-rs", rev = "fbe3efc1acc11add04854cc093f97876e439e129" }
+dunce = { git = "https://github.com/MattJackson/dunce", rev = "bb4757b8dffd9bdc619ce1fda1a147bd53e7b29d" }
+fs_extra = { git = "https://github.com/MattJackson/fs_extra", rev = "70f47864db8ae763979f47cde6785449cd790dad" }
+h2 = { git = "https://github.com/MattJackson/h2", rev = "d6146a5c425e55653cdfebc5660e52d87430c588" }
+
 serde-saphyr = { git = "https://github.com/MattJackson/serde-saphyr", rev = "a94d2da01a448d348b5d14945e29192e511b8452" }
 granit-parser = { git = "https://github.com/MattJackson/granit-parser", rev = "d31e9292a0be49de7d3a85ee07555bb9d0afce20" }

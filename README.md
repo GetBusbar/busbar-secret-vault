@@ -142,9 +142,8 @@ The one [busbar](https://github.com/GetBusbar/busbar) crate either crate
 names is `busbar-contract` — the plugin contract, whose `abi::sdk` module
 carries the door macros. The plugin crate's tests also take, as
 dev-dependencies only, `busbar-plugin-loader` (the linked + dropped-in
-tests), `busbar-kernel` and `busbar-core-connector` from busbar, and the
-`busbar-transport-tcp` / `busbar-transport-http` plugins (the real host
-connector the bounded-response tests drive). The busbar crates are **git
+tests). No other plugin is a dependency of any kind; the end-to-end exchange
+tests that needed a real transport belong to QA (GetBusbar/busbar #217). The busbar crates are **git
 dependencies pinned to one busbar commit**: the `rev` in the root
 `Cargo.toml`'s `[workspace.dependencies]` table (the members take it with
 `{ workspace = true }`) is field 1 of `.busbar-ref`, and CI checks that the
