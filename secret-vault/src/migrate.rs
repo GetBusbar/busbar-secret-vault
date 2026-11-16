@@ -17,9 +17,12 @@
 //!
 //! A bag that is current (no older key, token already a handle) answers nothing: one parse, no write.
 
+use std::fmt;
+
 use busbar_plugin_abi::need::{SecretHandle, TrustHandle};
 use busbar_plugin_abi::records::core_cfg;
-use serde::{Deserialize, Serialize};
+use serde::de::{self, MapAccess, Unexpected, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
 /// The JSON Pointer of the token slot: this plugin's one D_SECRET_PATH.
@@ -28,9 +31,13 @@ pub(crate) const TOKEN_POINTER: &str = "/token";
 pub(crate) const CA_POINTER: &str = "/ca_cert_pem";
 /// Core's ceiling for an instance's `timeout_ms` (§12.22: numbers up to 600,000).
 const MAX_TIMEOUT_MS: u64 = 600_000;
+/// The largest `$secret` handle core writes (SECRET_SCHEMA: an integer from 1 to 65535).
+const MAX_SECRET_HANDLE: u32 = 65_535;
 
-/// A secret position as core wrote it, or the 1.x literal an unstamped boot leaves in place.
-#[derive(Deserialize, Serialize)]
+/// A secret position as core wrote it, or the 1.x literal an unstamped boot leaves in place. Written untagged;
+/// read by [`TokenVisitor`], not by `#[serde(untagged)]`: an untagged enum buffers the value, and a buffered
+/// number from sonic-rs (`arbitrary_precision`) is a one-entry map that no longer reads as the handle's `u32`.
+#[derive(Serialize)]
 #[serde(untagged)]
 enum Token {
     Handle {
@@ -38,6 +45,60 @@ enum Token {
         secret: u32,
     },
     Literal(String),
+}
+
+impl<'de> Deserialize<'de> for Token {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(TokenVisitor)
+    }
+}
+
+/// `token` as a string (the 1.x literal) or `{"$secret": n}` exactly as SECRET_SCHEMA states it: the one key,
+/// an integer from 1 to 65535. The handle is read with `deserialize_u32` straight from the parser. No text
+/// quotes the literal or a key.
+struct TokenVisitor;
+
+impl<'de> Visitor<'de> for TokenVisitor {
+    type Value = Token;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a `{\"$secret\": n}` handle or a token string")
+    }
+
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<Token, E> {
+        Ok(Token::Literal(v.to_owned()))
+    }
+
+    fn visit_string<E: de::Error>(self, v: String) -> Result<Token, E> {
+        Ok(Token::Literal(v))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Token, A::Error> {
+        let mut secret = None;
+        while let Some(mut key) = map.next_key::<String>()? {
+            let known = key == "$secret";
+            key.zeroize();
+            if !known {
+                return Err(de::Error::custom(
+                    "a `token` handle has the one key `$secret`",
+                ));
+            }
+            if secret.is_some() {
+                return Err(de::Error::duplicate_field("$secret"));
+            }
+            let n: u32 = map.next_value()?;
+            if !(1..=MAX_SECRET_HANDLE).contains(&n) {
+                return Err(de::Error::invalid_value(
+                    Unexpected::Unsigned(u64::from(n)),
+                    &"a `$secret` handle from 1 to 65535",
+                ));
+            }
+            secret = Some(n);
+        }
+        secret
+            .map(|secret| Token::Handle { secret })
+            .ok_or_else(|| de::Error::missing_field("$secret"))
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -114,7 +175,7 @@ pub(crate) fn read(config: &[u8]) -> Result<Read, String> {
             "hashicorp-vault plugin requires config (addr, token); none provided".to_owned(),
         );
     }
-    let bag: Bag =
+    let crate::reference::Object(bag): crate::reference::Object<Bag> =
         sonic_rs::from_slice(config).map_err(|e| refuse(&crate::reference::plain(&e)))?;
     if !crate::reference::addr_is_a_server_url(&bag.addr) {
         return Err(refuse(
