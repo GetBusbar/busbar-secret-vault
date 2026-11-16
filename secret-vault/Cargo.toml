@@ -36,6 +36,9 @@ zeroize = { workspace = true }
 # The CA fixtures are built and taken apart as base64 DER.
 base64 = { workspace = true }
 busbar-contract = { workspace = true, features = ["test-seal"] }
+# The plugin test facade (SDK-SAFE-TEST-HOST): tests/needs.rs reads the door's Statement through
+# its rendering, with no unsafe. Dev-only, never in the plugin's closure.
+busbar-plugin-test = { workspace = true }
 jsonschema = { workspace = true }
 # The live-Vault test's stand-in for the host's framed exchange: a real HTTP client, test-only,
 # never in the plugin's closure.
