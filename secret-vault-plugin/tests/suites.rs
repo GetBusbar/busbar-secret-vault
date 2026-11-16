@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! The Vault plugin through `busbar-plugin-test` (IF §14), the way core drives it: the secret suite (describe,
+//! open, `check`'s endpoint against the Needs the fixture makes, a resolve of every known reference), and the
+//! `migrate` suite for the 1.5.5 bag (C-LIMITS' vault timeout fixture, C-LIFT's plugin arm), through the real
+//! entries and the suites' in-memory binder. Everything here is safe code.
+
+use busbar_plugin_abi::fail::refused::R_CONFIG;
+use busbar_plugin_abi::records::core_cfg;
+use busbar_plugin_test::suites::{self, MigrateExpect};
+use busbar_plugin_test::FakeNeeds;
+use busbar_secret_vault_plugin::PLUGIN;
+
+/// The operator's config: the token is a reference to a secret source, which the suite binds at `/token`.
+const TOKEN: &str = r#"{"module":"fixture-source","settings":{"name":"vault-token"}}"#;
+const URL: &str = "https://vault.example:8200/v1/kv/data/openai";
+const KV2: &[u8] =
+    br#"{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}"#;
+
+fn operator(extra: &str) -> Vec<u8> {
+    format!(r#"{{"addr":"https://vault.example:8200","token":{TOKEN}{extra}}}"#).into_bytes()
+}
+
+fn needs() -> FakeNeeds {
+    let mut needs = FakeNeeds::new();
+    needs
+        .secret("/token", b"s.live-token")
+        .fetch("GET", URL, 200, &[], KV2);
+    needs
+}
+
+#[test]
+fn the_secret_suite_resolves_a_reference_through_fetch() {
+    suites::secret(
+        &PLUGIN,
+        &operator(""),
+        needs(),
+        &[(br##"{"path":"kv/data/openai#api_key"}"##, b"sk-live")],
+    );
+}
+
+#[test]
+fn the_secret_suite_resolves_the_two_key_form() {
+    suites::secret(
+        &PLUGIN,
+        &operator(""),
+        needs(),
+        &[(
+            br#"{"path":"kv/data/openai","field":"api_key"}"#,
+            b"sk-live",
+        )],
+    );
+}
+
+#[test]
+fn a_1_5_5_timeout_moves_to_limits_and_leaves_the_bag() {
+    // C-LIMITS, vault: `timeout_secs: 10` becomes this instance's `limits.timeout_ms`.
+    suites::migrate(
+        &PLUGIN,
+        &operator(r#","timeout_secs":10"#),
+        needs(),
+        MigrateExpect::Settled {
+            config: Some(&operator("")),
+            core_cfg: &[(core_cfg::LIMITS, "", br#"{"timeout_ms":10000}"#)],
+        },
+    );
+}
+
+#[test]
+fn a_1_5_5_literal_token_answers_lift_and_stays_at_its_slot() {
+    // C-LIFT, plugin arm: the literal stays at `/token` of the CONFIG answer and CORE_CFG(LIFT) names it.
+    let bag = br#"{"addr":"https://vault.example:8200","token":"s.1.5.5-inline"}"#;
+    suites::migrate(
+        &PLUGIN,
+        bag,
+        FakeNeeds::new(),
+        MigrateExpect::Settled {
+            config: Some(bag),
+            core_cfg: &[(core_cfg::LIFT, "", br#""/token""#)],
+        },
+    );
+}
+
+#[test]
+fn a_current_bag_settles_nothing() {
+    suites::migrate(
+        &PLUGIN,
+        &operator(""),
+        needs(),
+        MigrateExpect::Settled {
+            config: None,
+            core_cfg: &[],
+        },
+    );
+}
+
+#[test]
+fn a_bag_that_could_never_serve_is_refused_config() {
+    suites::migrate(
+        &PLUGIN,
+        &operator(r#","timeout_secs":0"#),
+        needs(),
+        MigrateExpect::Refused(R_CONFIG),
+    );
+}

@@ -217,7 +217,7 @@ checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 [[package]]
 name = "busbar-contract"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar?rev=4c826bf2343d632a06085da43ad9ad81b8f9d499#4c826bf2343d632a06085da43ad9ad81b8f9d499"
+source = "git+https://github.com/GetBusbar/busbar?rev=36510ad5c5d10bd777a74586d1773dec847788fa#36510ad5c5d10bd777a74586d1773dec847788fa"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -252,7 +252,7 @@ dependencies = [
 [[package]]
 name = "busbar-crypto"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar?rev=4c826bf2343d632a06085da43ad9ad81b8f9d499#4c826bf2343d632a06085da43ad9ad81b8f9d499"
+source = "git+https://github.com/GetBusbar/busbar?rev=36510ad5c5d10bd777a74586d1773dec847788fa#36510ad5c5d10bd777a74586d1773dec847788fa"
 dependencies = [
  "busbar-crypto-backend",
  "dimpl",
@@ -279,7 +279,7 @@ dependencies = [
 [[package]]
 name = "busbar-plugin-abi"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar?rev=4c826bf2343d632a06085da43ad9ad81b8f9d499#4c826bf2343d632a06085da43ad9ad81b8f9d499"
+source = "git+https://github.com/GetBusbar/busbar?rev=36510ad5c5d10bd777a74586d1773dec847788fa#36510ad5c5d10bd777a74586d1773dec847788fa"
 dependencies = [
  "aho-corasick",
  "arc-swap",
@@ -294,7 +294,7 @@ dependencies = [
 [[package]]
 name = "busbar-plugin-loader"
 version = "1.6.0"
-source = "git+https://github.com/GetBusbar/busbar?rev=4c826bf2343d632a06085da43ad9ad81b8f9d499#4c826bf2343d632a06085da43ad9ad81b8f9d499"
+source = "git+https://github.com/GetBusbar/busbar?rev=36510ad5c5d10bd777a74586d1773dec847788fa#36510ad5c5d10bd777a74586d1773dec847788fa"
 dependencies = [
  "arc-swap",
  "busbar-contract",
@@ -317,11 +317,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "busbar-plugin-test"
+version = "1.6.0"
+source = "git+https://github.com/GetBusbar/busbar?rev=4c826bf2343d632a06085da43ad9ad81b8f9d499#4c826bf2343d632a06085da43ad9ad81b8f9d499"
+dependencies = [
+ "busbar-contract",
+ "busbar-plugin-loader",
+]
+
+[[package]]
 name = "busbar-secret-vault"
 version = "1.6.0"
 dependencies = [
  "base64 0.22.1",
  "busbar-contract",
+ "busbar-plugin-test",
  "http",
  "jsonschema",
  "reqwest",
@@ -339,6 +349,7 @@ version = "1.6.0"
 dependencies = [
  "busbar-contract",
  "busbar-plugin-loader",
+ "busbar-plugin-test",
  "busbar-secret-vault",
  "busbar-secret-vault-plugin",
  "serde_json",
