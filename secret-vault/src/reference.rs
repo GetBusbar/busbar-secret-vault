@@ -12,8 +12,12 @@
 //! dropped, `..` pops the segment before it, tabs and newlines are removed, and a `#` starts the URL fragment,
 //! which is never sent.
 
+use std::fmt;
+use std::marker::PhantomData;
+
 use busbar_plugin_abi::fail::{failed::F_INTERNAL, refused::R_INVALID, Fail};
-use serde::Deserialize;
+use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 
 /// The reference's shape: `path` and the optional `field`, nothing else. A non-string `field`, a missing `path`
 /// and any other key are refused (fail-closed), never ignored.
@@ -30,7 +34,7 @@ struct Reference {
 /// # Errors
 /// REFUSED `R_INVALID`, naming what is wrong. No text carries a value.
 pub(crate) fn parse(settings: &[u8]) -> Result<(String, String), Fail> {
-    let reference: Reference = sonic_rs::from_slice(settings).map_err(|e| {
+    let Object(reference): Object<Reference> = sonic_rs::from_slice(settings).map_err(|e| {
         invalid(format!(
             "vault secret reference must be an object naming `path` and optionally a string `field` (nothing \
              else is accepted): {}",
@@ -144,5 +148,33 @@ pub(crate) fn plain(error: &sonic_rs::Error) -> String {
     match line.find("string \"") {
         Some(at) => format!("{}string <redacted>", &line[..at]),
         None => line.to_owned(),
+    }
+}
+
+/// A settings object read as a JSON object and nothing else. serde's derived struct visitor also takes a JSON
+/// array as the fields in declaration order, and sonic-rs hands it one, so `["kv/data/openai#x"]` would read as
+/// `{"path": "kv/data/openai#x"}`. This asks the parser for a map only; the fields are then read by `T`'s own
+/// derive (`deny_unknown_fields`, defaults) straight from the parser, nothing buffered.
+pub(crate) struct Object<T>(pub T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct OnlyAnObject<T>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for OnlyAnObject<T> {
+            type Value = T;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a JSON object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+                T::deserialize(MapAccessDeserializer::new(map))
+            }
+        }
+
+        deserializer
+            .deserialize_map(OnlyAnObject(PhantomData))
+            .map(Object)
     }
 }
