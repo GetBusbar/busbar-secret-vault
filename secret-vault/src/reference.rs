@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! One reference's `settings` object (what `resolve` receives, IF §8.2) and the request URL it names.
+//!
+//! A reference names the field to extract in one of two ways:
+//!
+//! - `{ "path": "kv/data/openai#api_key" }`: the `#field` suffix; `path` is split on the LAST `#`.
+//! - `{ "path": "kv/data/openai", "field": "api_key" }`: two keys. When both are given, `field` wins.
+//!
+//! The URL is `{addr}/v1/{path}`, parsed as 1.5.5's `url` crate parsed it: `\` becomes `/`, `.` segments are
+//! dropped, `..` pops the segment before it, tabs and newlines are removed, and a `#` starts the URL fragment,
+//! which is never sent.
+
+use busbar_plugin_abi::fail::{failed::F_INTERNAL, refused::R_INVALID, Fail};
+use serde::Deserialize;
+
+/// The reference's shape: `path` and the optional `field`, nothing else. A non-string `field`, a missing `path`
+/// and any other key are refused (fail-closed), never ignored.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reference {
+    path: String,
+    #[serde(default)]
+    field: Option<String>,
+}
+
+/// The `(vault path, field)` a reference's settings bytes name.
+///
+/// # Errors
+/// REFUSED `R_INVALID`, naming what is wrong. No text carries a value.
+pub(crate) fn parse(settings: &[u8]) -> Result<(String, String), Fail> {
+    let reference: Reference = sonic_rs::from_slice(settings).map_err(|e| {
+        invalid(format!(
+            "vault secret reference must be an object naming `path` and optionally a string `field` (nothing \
+             else is accepted): {}",
+            plain(&e)
+        ))
+    })?;
+    split(reference.path, reference.field)
+}
+
+fn invalid(text: String) -> Fail {
+    Fail::refused_because(R_INVALID, text)
+}
+
+fn blank_path() -> Fail {
+    invalid("`path` in secret reference settings must not be blank".to_owned())
+}
+
+/// The `(vault path, field)` of `path` and the optional `field` key. With a `field` key, `path` is kept whole (a
+/// `#` left in it starts the request URL's fragment, as in 1.5.5); without, `path` is split on its last `#`.
+fn split(path: String, field: Option<String>) -> Result<(String, String), Fail> {
+    if path.trim().is_empty() {
+        return Err(blank_path());
+    }
+    if let Some(field) = field {
+        if field.trim().is_empty() {
+            return Err(invalid(
+                "`field` in secret reference settings must not be blank".to_owned(),
+            ));
+        }
+        return Ok((path, field));
+    }
+    match path.rsplit_once('#') {
+        Some((p, f)) if p.trim().is_empty() && !f.is_empty() => Err(blank_path()),
+        Some((p, f)) if !p.is_empty() && !f.trim().is_empty() => Ok((p.to_owned(), f.to_owned())),
+        _ => Err(invalid(format!(
+            "vault secret reference must name a field to extract: either add a `field` key, or suffix `path` \
+             with `#<field>` (e.g. \"kv/data/openai#api_key\"); got path {path:?}"
+        ))),
+    }
+}
+
+/// `addr` as every request is built on it: its trailing slashes and any userinfo removed.
+pub(crate) fn base(addr: &str) -> String {
+    without_userinfo(addr.trim_end_matches('/'))
+}
+
+/// Whether `addr` (its userinfo aside, which is stripped as a credential) is an absolute `http` or `https` URL
+/// with a host and no query or fragment: the base every request URL is built on.
+pub(crate) fn addr_is_a_server_url(addr: &str) -> bool {
+    let addr = base(addr);
+    if addr.contains(['?', '#']) {
+        return false;
+    }
+    match addr.parse::<http::Uri>() {
+        Ok(u) => {
+            matches!(u.scheme_str(), Some("http" | "https"))
+                && u.host().is_some_and(|h| !h.is_empty())
+        }
+        Err(_) => false,
+    }
+}
+
+/// The URL a read of `vault_path` goes to, normalised as the `url` crate parses `{addr}/v1/{path}`; the fragment
+/// a `#` starts is dropped.
+///
+/// # Errors
+/// FAILED `F_INTERNAL`: the request URL is not a valid `http(s)` URL.
+pub(crate) fn request_url(base: &str, vault_path: &str) -> Result<String, Fail> {
+    let path = vault_path.trim_start_matches('/');
+    let mut raw = String::with_capacity(base.len() + "/v1/".len() + path.len());
+    raw.push_str(base);
+    raw.push_str("/v1/");
+    raw.push_str(path);
+    let refuse = |cause: &str| {
+        Fail::failed_because(
+            F_INTERNAL,
+            format!("request to Vault ({raw}) failed: the request URL is not a valid URL: {cause}"),
+        )
+    };
+    let mut parsed = url::Url::parse(&raw).map_err(|e| refuse(&e.to_string()))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(refuse("relative URL without a base"));
+    }
+    parsed.set_fragment(None);
+    Ok(parsed.into())
+}
+
+/// `addr` with any userinfo removed: the host strips it from the dial target as a credential, so it must never
+/// reach a refusal text or `Debug`. The authority is the text after `://` (when a scheme is there, else from the
+/// start) up to the first `/`, `?` or `#`; everything up to and including its LAST `@` is dropped.
+fn without_userinfo(addr: &str) -> String {
+    let start = match addr.find("://") {
+        Some(i) if !addr[..i].contains(['/', '?', '#']) => i + 3,
+        _ => 0,
+    };
+    let end = addr[start..]
+        .find(['/', '?', '#'])
+        .map_or(addr.len(), |i| start + i);
+    match addr[start..end].rfind('@') {
+        Some(at) => format!("{}{}", &addr[..start], &addr[start + at + 1..]),
+        None => addr.to_owned(),
+    }
+}
+
+/// A parser error as text that can be shown: sonic-rs appends a fragment of the input near the error (a
+/// `\n\n\t...` block) and serde quotes a string it did not expect, so the text is cut to its first line and any
+/// quoted string value in it is replaced. A body, a bag or a reference may hold a credential.
+pub(crate) fn plain(error: &sonic_rs::Error) -> String {
+    let text = error.to_string();
+    let line = text.lines().next().unwrap_or_default();
+    match line.find("string \"") {
+        Some(at) => format!("{}string <redacted>", &line[..at]),
+        None => line.to_owned(),
+    }
+}

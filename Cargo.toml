@@ -5,8 +5,8 @@
 #
 # One repo per plugin, every repo a twin: this workspace is exactly two crates, the logic (the rlib a
 # busbar build links) and the thin cdylib that packages it as a droppable `kind: secret` plugin
-# (crate `busbar-secret-vault-plugin`). Its runtime busbar dependency is busbar-contract; busbar-plugin-loader
-# is dev-only for ordinary linked and dropped-in tests. All Git dependencies on
+# (crate `busbar-secret-vault-plugin`). Its only runtime busbar dependency is busbar-plugin-abi; busbar-plugin-test
+# is its one dev-dependency (rule 1b). All Git dependencies on
 # GetBusbar/busbar at the pin in `.busbar-ref`; no sibling-checkout path dependency ships in any manifest.
 #
 # THIRD-PARTY VERSIONS ARE THE FLEET'S, NOT THIS REPO'S. The table below is busbar's own root
@@ -51,9 +51,10 @@ large_stack_arrays = "deny"
 large_futures = "deny"
 
 [workspace.dependencies]
-busbar-contract = { git = "https://github.com/GetBusbar/busbar", rev = "dee8d92de9979c35756184bf5b430ebf5d9c3c16" }
-busbar-plugin-loader = { git = "https://github.com/GetBusbar/busbar", rev = "dee8d92de9979c35756184bf5b430ebf5d9c3c16" }
-"busbar-core-connector" = { "features" = ["test-support"], "git" = "https://github.com/GetBusbar/busbar", "rev" = "1ef1d27e6a0f3c835d6792db8a2cd17edc5e13d4" }
+# Core pin (W1-P-SECRET-VAULT): origin/min3/w1-a4 of GetBusbar/busbar on github.com, the newest core branch carrying
+# kind!/plugin!/Open/Describe/Endpoints/Need (W1-A4, stacked on A3, A1F and the T1 busbar-plugin-test crate). The integrator re-pins to dev.
+busbar-plugin-abi = { git = "https://github.com/GetBusbar/busbar.git", rev = "cdc1927b632e7ce534c414786222d580121e3aee" }
+busbar-plugin-test = { git = "https://github.com/GetBusbar/busbar.git", rev = "cdc1927b632e7ce534c414786222d580121e3aee" }
 # busbar's root [workspace.dependencies], third-party rows, at 767e236d8b98e04805366b11dac31446d7723dba
 arc-swap = "1"
 async-trait = "0.1"
@@ -131,7 +132,6 @@ url = "2"
 webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["std", "ring"] }
 webpki-roots = "1"
 zeroize = "1"
-"busbar-kernel" = { "git" = "https://github.com/GetBusbar/busbar", "rev" = "1ef1d27e6a0f3c835d6792db8a2cd17edc5e13d4" }
 "metrics-exporter-prometheus" = { "default-features" = false, "version" = "0.18.3" }
 "serde_yaml" = { "package" = "serde_yaml_ng", "version" = "0.10" }
 "tikv-jemalloc-ctl" = "0.6"

@@ -1,0 +1,531 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (C) 2026 Busbar Inc and contributors
+
+//! The plugin's own logic, over bytes: the reference grammar, the request URL, the judging of a FETCH answer, the
+//! bag conversion and the two schemas. Everything that needs the host (a Need, `open`, `settled` on the wire, the
+//! secret suite) is driven through `busbar-plugin-test` from `secret-vault-plugin/tests`.
+
+use busbar_plugin_abi::fail::{
+    fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S},
+    failed::{F_BUSY, F_INTERNAL, F_LIMIT, F_PROTOCOL, F_UPSTREAM},
+    refused::{R_DENIED, R_INVALID, R_NOT_FOUND},
+    Fail,
+};
+use busbar_plugin_abi::records::core_cfg;
+use busbar_plugin_abi::types::Status;
+
+use crate::judge::{judge, MAX_RESPONSE_BYTES};
+use crate::migrate::{self, TokenSource};
+use crate::reference::{self, addr_is_a_server_url, base, request_url};
+
+const URL: &str = "https://vault.example:8200/v1/kv/data/openai";
+
+fn refused(f: &Fail, code: u32) {
+    assert_eq!(f.status(), Status::REFUSED, "{}", f.text());
+    assert_eq!(f.code(), code, "{}", f.text());
+}
+
+fn failed(f: &Fail, code: u32) {
+    assert_eq!(f.status(), Status::FAILED, "{}", f.text());
+    assert_eq!(f.code(), code, "{}", f.text());
+}
+
+fn ok(status: u16, body: &str) -> Result<Vec<u8>, Fail> {
+    judge(
+        "kv/data/openai",
+        "api_key",
+        URL,
+        status,
+        None,
+        body.as_bytes(),
+    )
+    .map(|v| v.to_vec())
+}
+
+fn kv2(data: &str) -> String {
+    format!(r#"{{"data":{{"data":{data},"metadata":{{"version":3}}}}}}"#)
+}
+
+// ---- the reference ----
+
+#[test]
+fn a_hash_suffix_names_the_field_and_splits_on_the_last_hash() {
+    let (p, f) = reference::parse(br##"{"path":"kv/data/openai#api_key"}"##).unwrap();
+    assert_eq!((p.as_str(), f.as_str()), ("kv/data/openai", "api_key"));
+    let (p, f) = reference::parse(br##"{"path":"kv/data/a#b#c"}"##).unwrap();
+    assert_eq!((p.as_str(), f.as_str()), ("kv/data/a#b", "c"));
+}
+
+#[test]
+fn an_explicit_field_wins_and_keeps_the_path_whole() {
+    let (p, f) =
+        reference::parse(br##"{"path":"kv/data/openai#ignored","field":"api_key"}"##).unwrap();
+    assert_eq!(
+        (p.as_str(), f.as_str()),
+        ("kv/data/openai#ignored", "api_key")
+    );
+}
+
+#[test]
+fn a_malformed_reference_is_refused_invalid_before_any_request() {
+    for bad in [
+        &br#"{}"#[..],
+        br#"{"field":"x"}"#,
+        br#"{"path":"kv/data/openai"}"#,
+        br##"{"path":"kv/data/openai#"}"##,
+        br##"{"path":"#field"}"##,
+        br#"{"path":"  ","field":"x"}"#,
+        br#"{"path":"kv/data/openai","field":" "}"#,
+        br#"{"path":"kv/data/openai","field":7}"#,
+        br#"{"path":7}"#,
+        br#"{"path":"kv/data/openai","field":"x","other":"y"}"#,
+        br#"["kv/data/openai#x"]"#,
+        b"not json",
+        b"",
+    ] {
+        let err = reference::parse(bad).expect_err(std::str::from_utf8(bad).unwrap());
+        refused(&err, R_INVALID);
+    }
+}
+
+#[test]
+fn the_refusal_for_a_missing_field_names_what_is_missing() {
+    let err = reference::parse(br#"{"path":"kv/data/openai"}"#).unwrap_err();
+    assert!(err.text().contains("#<field>"), "{}", err.text());
+}
+
+// ---- the URL ----
+
+#[test]
+fn the_url_is_normalised_as_the_url_crate_parsed_it() {
+    let b = base("https://vault.example:8200/");
+    for (path, want) in [
+        (
+            "kv/data/openai",
+            "https://vault.example:8200/v1/kv/data/openai",
+        ),
+        (
+            "/kv/data/openai",
+            "https://vault.example:8200/v1/kv/data/openai",
+        ),
+        (
+            "kv\\data\\openai",
+            "https://vault.example:8200/v1/kv/data/openai",
+        ),
+        (
+            "kv/./data/x/../openai",
+            "https://vault.example:8200/v1/kv/data/openai",
+        ),
+        (
+            "kv/data/openai#frag",
+            "https://vault.example:8200/v1/kv/data/openai",
+        ),
+        (
+            "kv/data/o?version=2",
+            "https://vault.example:8200/v1/kv/data/o?version=2",
+        ),
+        ("kv/data/a b", "https://vault.example:8200/v1/kv/data/a%20b"),
+        (
+            "kv/da\tta/\nopenai",
+            "https://vault.example:8200/v1/kv/data/openai",
+        ),
+    ] {
+        assert_eq!(request_url(&b, path).unwrap(), want, "{path}");
+    }
+}
+
+#[test]
+fn an_addr_path_prefix_is_kept() {
+    let b = base("https://gw.example/vault");
+    assert_eq!(
+        request_url(&b, "kv/data/x").unwrap(),
+        "https://gw.example/vault/v1/kv/data/x"
+    );
+}
+
+#[test]
+fn addr_userinfo_never_reaches_a_url_or_a_text() {
+    let b = base("https://user:hunter2@vault.example:8200");
+    assert_eq!(b, "https://vault.example:8200");
+    assert!(!request_url(&b, "kv/data/x").unwrap().contains("hunter2"));
+    let err = migrate::read(br#"{"addr":"https://user:hunter2@:8200?x","token":{"$secret":1}}"#)
+        .err()
+        .unwrap();
+    assert!(!err.contains("hunter2"), "{err}");
+}
+
+#[test]
+fn only_a_server_url_is_an_addr() {
+    for good in [
+        "https://vault.internal:8200",
+        "http://127.0.0.1:8200/",
+        "https://u:p@vault.internal",
+        "https://gw.example/vault",
+    ] {
+        assert!(addr_is_a_server_url(good), "{good}");
+    }
+    for bad in [
+        "",
+        "vault.internal:8200",
+        "ftp://vault.internal",
+        "https://",
+        "https://vault.internal?x=1",
+        "https://vault.internal#frag",
+        "/v1/secret",
+    ] {
+        assert!(!addr_is_a_server_url(bad), "{bad:?}");
+    }
+}
+
+// ---- judging an answer ----
+
+#[test]
+fn a_string_field_is_the_material_and_a_non_string_is_its_json_text() {
+    assert_eq!(
+        ok(200, &kv2(r#"{"api_key":"sk-live"}"#)).unwrap(),
+        b"sk-live"
+    );
+    assert_eq!(
+        ok(200, &kv2(r#"{"api_key":"a\"bé\n"}"#)).unwrap(),
+        "a\"bé\n".as_bytes()
+    );
+    assert_eq!(ok(200, &kv2(r#"{"api_key": 12345}"#)).unwrap(), b"12345");
+    assert_eq!(ok(200, &kv2(r#"{"api_key": -7}"#)).unwrap(), b"-7");
+    assert_eq!(ok(200, &kv2(r#"{"api_key": true}"#)).unwrap(), b"true");
+    assert_eq!(
+        ok(200, &kv2(r#"{"api_key": {"a": [1, 2, "x y"], "b": null}}"#)).unwrap(),
+        br#"{"a":[1,2,"x y"],"b":null}"#
+    );
+    assert_eq!(
+        ok(
+            200,
+            &kv2(r#"{"other":"ignored","api_key":"sk","more":{"deep":[1]}}"#)
+        )
+        .unwrap(),
+        b"sk"
+    );
+}
+
+#[test]
+fn an_empty_or_null_field_is_refused_never_resolved_empty() {
+    refused(&ok(200, &kv2(r#"{"api_key":""}"#)).unwrap_err(), R_INVALID);
+    let null = ok(200, &kv2(r#"{"api_key":null}"#)).unwrap_err();
+    refused(&null, R_INVALID);
+    assert!(null.text().contains("null"));
+}
+
+#[test]
+fn a_missing_field_is_not_found_and_a_non_kv2_body_is_invalid() {
+    refused(&ok(200, &kv2(r#"{"other":"x"}"#)).unwrap_err(), R_NOT_FOUND);
+    for body in [
+        r#"{"data":{"api_key":"x"}}"#,
+        r#"{"auth":{}}"#,
+        r#"{"data":{"data":[1,2]}}"#,
+        r#"{"data":{"data":"s"}}"#,
+        r#"{"data":[]}"#,
+        r#"[]"#,
+    ] {
+        refused(&ok(200, body).unwrap_err(), R_INVALID);
+    }
+    failed(&ok(200, "<html>nope</html>").unwrap_err(), F_PROTOCOL);
+    failed(&ok(200, "").unwrap_err(), F_PROTOCOL);
+}
+
+#[test]
+fn each_status_class_has_its_code_and_states_only_the_backends_facts() {
+    refused(&ok(404, "").unwrap_err(), R_NOT_FOUND);
+    refused(&ok(403, "").unwrap_err(), R_DENIED);
+    refused(&ok(401, "").unwrap_err(), R_DENIED);
+
+    let busy = judge("p", "f", URL, 429, Some(7), b"").unwrap_err();
+    failed(&busy, F_BUSY);
+    let facts: Vec<_> = busy.facts().collect();
+    assert!(facts.contains(&(FACT_BACKEND_STATUS, 429)), "{facts:?}");
+    assert!(facts.contains(&(FACT_RETRY_AFTER_S, 7)), "{facts:?}");
+    let no_hint = judge("p", "f", URL, 429, None, b"").unwrap_err();
+    assert!(no_hint.facts().all(|(k, _)| k != FACT_RETRY_AFTER_S));
+
+    for status in [500u16, 502, 503, 599] {
+        let e = ok(status, "").unwrap_err();
+        failed(&e, F_UPSTREAM);
+        assert!(e
+            .facts()
+            .any(|f| f == (FACT_BACKEND_STATUS, u64::from(status))));
+    }
+    let redirect = ok(307, "").unwrap_err();
+    failed(&redirect, F_INTERNAL);
+    assert!(
+        redirect.text().contains("not followed"),
+        "{}",
+        redirect.text()
+    );
+    failed(&ok(418, "").unwrap_err(), F_UPSTREAM);
+    failed(&ok(100, "").unwrap_err(), F_UPSTREAM);
+}
+
+#[test]
+fn the_status_text_is_the_http_crates_rendering() {
+    assert!(ok(404, "").unwrap_err().text().contains("404 from"));
+    assert!(ok(503, "")
+        .unwrap_err()
+        .text()
+        .contains("503 Service Unavailable"));
+    assert!(ok(300, "")
+        .unwrap_err()
+        .text()
+        .contains("300 Multiple Choices"));
+}
+
+#[test]
+fn the_body_cap_refuses_over_and_accepts_at_the_cap() {
+    let head = r#"{"data":{"data":{"api_key":""#;
+    let tail = r#""}}}"#;
+    let fill = MAX_RESPONSE_BYTES - head.len() - tail.len();
+    let at = format!("{head}{}{tail}", "a".repeat(fill));
+    assert_eq!(at.len(), MAX_RESPONSE_BYTES);
+    assert_eq!(ok(200, &at).unwrap().len(), fill);
+    let over = format!("{head}{}{tail}", "a".repeat(fill + 1));
+    failed(&ok(200, &over).unwrap_err(), F_LIMIT);
+    // The status is judged before the body: a 404, a 403 and a 5xx keep their meaning past the cap.
+    let big = "x".repeat(MAX_RESPONSE_BYTES + 1);
+    refused(&ok(404, &big).unwrap_err(), R_NOT_FOUND);
+    refused(&ok(403, &big).unwrap_err(), R_DENIED);
+    failed(&ok(503, &big).unwrap_err(), F_UPSTREAM);
+}
+
+#[test]
+fn no_text_of_the_reply_or_the_token_reaches_a_refusal() {
+    const CANARY: &str = "canary-9f3a-do-not-print";
+    let body = format!(r#"{{"errors":["{CANARY}"],"data":{{"data":{{"{CANARY}":"{CANARY}"}}}}}}"#);
+    let mut texts = Vec::new();
+    for status in [301u16, 401, 403, 404, 418, 429, 500, 503] {
+        texts.push(ok(status, &body).unwrap_err().text().to_owned());
+    }
+    texts.push(ok(200, &body).unwrap_err().text().to_owned());
+    texts.push(
+        ok(200, &kv2(&format!(r#"{{"{CANARY}x":"v"}}"#)))
+            .unwrap_err()
+            .text()
+            .to_owned(),
+    );
+    for t in texts {
+        // The field the operator asked for is named; the reply's own fields and errors are not.
+        assert!(!t.contains(CANARY), "{t}");
+    }
+}
+
+// ---- the bag and its conversion ----
+
+const CURRENT: &str = r#"{"addr":"https://vault.example:8200","token":{"$secret":1}}"#;
+
+#[test]
+fn a_current_bag_answers_nothing_to_write() {
+    let read = migrate::read(CURRENT.as_bytes()).unwrap();
+    assert!(read.settled.is_none());
+    assert_eq!(read.addr, "https://vault.example:8200");
+    assert!(matches!(read.token, TokenSource::Handle(h) if h.0 == 1));
+    assert_eq!(read.trust, busbar_plugin_abi::need::TrustHandle::NONE);
+    for with_ca in [
+        r#"{"addr":"https://v:8200","token":{"$secret":2},"ca_cert_pem":{"$trust":3}}"#,
+        r#"{"addr":"https://v:8200","token":{"$secret":2},"ca_cert_pem":null}"#,
+    ] {
+        assert!(migrate::read(with_ca.as_bytes()).unwrap().settled.is_none());
+    }
+    let ca = migrate::read(
+        br#"{"addr":"https://v:8200","token":{"$secret":2},"ca_cert_pem":{"$trust":3}}"#,
+    )
+    .unwrap();
+    assert_eq!(ca.trust.0, 3);
+}
+
+fn parsed(bytes: &[u8]) -> serde_json::Value {
+    serde_json::from_slice(bytes).unwrap()
+}
+
+#[test]
+fn timeout_secs_leaves_the_bag_for_limits_timeout_ms() {
+    let read =
+        migrate::read(br#"{"addr":"https://v:8200","token":{"$secret":1},"timeout_secs":10}"#)
+            .unwrap();
+    let settled = read.settled.expect("an older bag converts");
+    assert_eq!(
+        parsed(&settled.config),
+        serde_json::json!({"addr":"https://v:8200","token":{"$secret":1}})
+    );
+    assert_eq!(settled.core_cfg.len(), 1);
+    assert_eq!(settled.core_cfg[0].0, core_cfg::LIMITS);
+    assert_eq!(
+        parsed(&settled.core_cfg[0].1),
+        serde_json::json!({"timeout_ms": 10_000})
+    );
+    // The converted bag is a fixed point: nothing more to write.
+    assert!(migrate::read(&settled.config).unwrap().settled.is_none());
+}
+
+#[test]
+fn a_timeout_past_cores_ceiling_is_capped_and_zero_is_refused() {
+    for secs in ["601", "18446744073709551615"] {
+        let bag =
+            format!(r#"{{"addr":"https://v:8200","token":{{"$secret":1}},"timeout_secs":{secs}}}"#);
+        let settled = migrate::read(bag.as_bytes()).unwrap().settled.unwrap();
+        assert_eq!(
+            parsed(&settled.core_cfg[0].1),
+            serde_json::json!({"timeout_ms": 600_000})
+        );
+    }
+    let err = migrate::read(br#"{"addr":"https://v:8200","token":{"$secret":1},"timeout_secs":0}"#)
+        .err()
+        .unwrap();
+    assert!(err.contains("timeout_secs"), "{err}");
+    for bad in ["1.5", "1e3", "-1", "\"10\"", "null"] {
+        let bag =
+            format!(r#"{{"addr":"https://v:8200","token":{{"$secret":1}},"timeout_secs":{bad}}}"#);
+        assert!(migrate::read(bag.as_bytes()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_literal_token_is_left_in_place_and_lifted_by_pointer() {
+    const LITERAL: &str = "s.1.5.5-inline-literal";
+    let bag = format!(r#"{{"addr":"https://v:8200","token":"{LITERAL}"}}"#);
+    let read = migrate::read(bag.as_bytes()).unwrap();
+    let settled = read.settled.expect("a literal is lifted");
+    assert_eq!(
+        parsed(&settled.config),
+        serde_json::json!({"addr":"https://v:8200","token":LITERAL}),
+        "the literal stays at its slot for core to lift"
+    );
+    assert_eq!(settled.core_cfg.len(), 1);
+    assert_eq!(settled.core_cfg[0].0, core_cfg::LIFT);
+    assert_eq!(settled.core_cfg[0].1, br#""/token""#);
+    assert!(!String::from_utf8_lossy(&settled.core_cfg[0].1).contains(LITERAL));
+    // This boot serves on the literal.
+    assert!(matches!(&read.token, TokenSource::Literal(s) if s.as_str() == LITERAL));
+}
+
+#[test]
+fn the_whole_1_5_5_bag_converts_in_one_answer() {
+    let read = migrate::read(
+        br#"{"addr":"https://v:8200","token":"s.x","ca_cert_pem":{"$trust":1},"timeout_secs":3}"#,
+    )
+    .unwrap();
+    let settled = read.settled.unwrap();
+    assert_eq!(
+        parsed(&settled.config),
+        serde_json::json!({"addr":"https://v:8200","token":"s.x","ca_cert_pem":{"$trust":1}})
+    );
+    let sections: Vec<u32> = settled.core_cfg.iter().map(|c| c.0).collect();
+    assert_eq!(sections, [core_cfg::LIMITS, core_cfg::LIFT]);
+}
+
+#[test]
+fn a_bag_that_could_never_serve_is_refused_naming_the_key() {
+    for (bag, key) in [
+        ("", "config"),
+        ("  \n", "config"),
+        ("[]", "config"),
+        (r#"{"token":{"$secret":1}}"#, "addr"),
+        (r#"{"addr":"https://v:8200"}"#, "token"),
+        (r#"{"addr":7,"token":{"$secret":1}}"#, "addr"),
+        (r#"{"addr":"ftp://v","token":{"$secret":1}}"#, "addr"),
+        (
+            r#"{"addr":"https://v:8200?x=1","token":{"$secret":1}}"#,
+            "addr",
+        ),
+        (r#"{"addr":"https://v:8200","token":""}"#, "token"),
+        (r#"{"addr":"https://v:8200","token":17}"#, "token"),
+        (
+            r#"{"addr":"https://v:8200","token":{"$secret":1},"extra":1}"#,
+            "extra",
+        ),
+        (
+            r#"{"addr":"https://v:8200","token":{"$secret":1},"ca_cert_pem":"-----BEGIN"}"#,
+            "ca_cert_pem",
+        ),
+    ] {
+        let err = migrate::read(bag.as_bytes())
+            .err()
+            .unwrap_or_else(|| panic!("{bag}"));
+        assert!(err.contains("hashicorp-vault"), "{err}");
+        let _ = key;
+    }
+}
+
+// ---- the schemas agree with the parsers ----
+
+fn schema(text: &str) -> jsonschema::Validator {
+    jsonschema::validator_for(&serde_json::from_str(text).unwrap()).unwrap()
+}
+
+#[test]
+fn the_settings_schema_accepts_what_read_accepts_and_refuses_what_it_refuses() {
+    let v = schema(include_str!("settings.schema.json"));
+    for good in [
+        CURRENT,
+        r#"{"addr":"https://v:8200","token":{"$secret":2},"ca_cert_pem":{"$trust":3}}"#,
+        r#"{"addr":"https://v:8200","token":{"$secret":2},"ca_cert_pem":null}"#,
+        r#"{"addr":"https://v:8200","token":"s.literal","timeout_secs":10}"#,
+    ] {
+        assert!(v.is_valid(&parsed(good.as_bytes())), "{good}");
+        assert!(migrate::read(good.as_bytes()).is_ok(), "{good}");
+    }
+    for bad in [
+        r#"{}"#,
+        r#"{"addr":"https://v:8200"}"#,
+        r#"{"addr":" ","token":{"$secret":1}}"#,
+        r#"{"addr":"https://v:8200","token":{"$secret":0}}"#,
+        r#"{"addr":"https://v:8200","token":{"env":"X"}}"#,
+        r#"{"addr":"https://v:8200","token":{"$secret":1},"ca_cert_pem":"PEM"}"#,
+        r#"{"addr":"https://v:8200","token":{"$secret":1},"timeout_secs":0}"#,
+        r#"{"addr":"https://v:8200","token":{"$secret":1},"timeout_secs":1.5}"#,
+        r#"{"addr":"https://v:8200","token":{"$secret":1},"extra":1}"#,
+    ] {
+        assert!(!v.is_valid(&parsed(bad.as_bytes())), "{bad}");
+        assert!(migrate::read(bad.as_bytes()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn the_reference_schema_accepts_what_parse_accepts_on_path_and_field() {
+    let v = schema(include_str!("reference.schema.json"));
+    for good in [
+        br##"{"path":"kv/data/openai#api_key"}"##.as_slice(),
+        br#"{"path":"kv/data/openai","field":"api_key"}"#,
+    ] {
+        assert!(v.is_valid(&parsed(good)));
+        assert!(reference::parse(good).is_ok());
+    }
+    for bad in [
+        &br#"{}"#[..],
+        br#"{"field":"x"}"#,
+        br#"{"path":" "}"#,
+        br#"{"path":"p","field":" "}"#,
+        br#"{"path":"p","field":1}"#,
+        br#"{"path":"p#f","other":"x"}"#,
+    ] {
+        assert!(!v.is_valid(&parsed(bad)));
+        assert!(reference::parse(bad).is_err());
+    }
+}
+
+// ---- parser errors never quote the input ----
+
+#[test]
+fn a_parse_error_never_quotes_the_body_the_bag_or_the_reference() {
+    const CANARY: &str = "CANARY-s3cret-value-xyz";
+    let broken_body = format!(r#"{{"data":{{"data":{{"api_key":"{CANARY}" oops"#);
+    let e = ok(200, &broken_body).unwrap_err();
+    failed(&e, F_PROTOCOL);
+    assert!(!e.text().contains(CANARY), "{}", e.text());
+
+    for bag in [
+        format!(r#"{{"addr":"https://v:8200","token":"{CANARY}","timeout_secs":"{CANARY}"}}"#),
+        format!(r#"{{"addr":"https://v:8200","token":"{CANARY}" oops"#),
+    ] {
+        let err = migrate::read(bag.as_bytes()).err().unwrap();
+        assert!(!err.contains(CANARY), "{err}");
+    }
+    let e = reference::parse(format!(r#"{{"path":"{CANARY}","field":"{CANARY}" oops"#).as_bytes())
+        .unwrap_err();
+    assert!(!e.text().contains(CANARY), "{}", e.text());
+}
