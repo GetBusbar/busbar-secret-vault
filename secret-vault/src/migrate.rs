@@ -1,42 +1,175 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! One-shot upgrade requests for Vault settings. Runtime token handling remains reference-only.
+//! The one place that knows an older settings bag (IF §47, §12.10, rule 8): `read` takes the bag `open` and
+//! `check` receive, in any shape this plugin supports, and `settled` turns an older one into the canonical bag
+//! and the core config fragments it carried. Reached only from `Open::open`, `Open::check` and `Open::settled`.
+//!
+//! The marker is the bag itself: the current bag has `addr`, a `$secret` handle at `token` and, optionally, a
+//! `$trust` handle or null at `ca_cert_pem`. Anything else this plugin supports is converted, once, on every
+//! load path:
+//!
+//! - `timeout_secs` (1.5.5) leaves the bag for this instance's `limits.timeout_ms`: CORE_CFG(LIMITS, "",
+//!   `{"timeout_ms": n}`), capped at core's own ceiling (§12.22).
+//! - a literal `token` string (1.5.5 inline credential, handed over unbound by `bind_any`) stays at its slot of
+//!   the canonical bag, which CORE_CFG(LIFT, "", "/token") names; core writes the 0600 file and the reference
+//!   (§12.10 item 3). The value never enters a text.
+//!
+//! A bag that is current (no older key, token already a handle) answers nothing: one parse, no write.
 
-use busbar_contract::abi::sdk::migrate::{Migrate, MigrateNeed, Migrated};
+use busbar_plugin_abi::need::{SecretHandle, TrustHandle};
+use busbar_plugin_abi::records::core_cfg;
+use serde::{Deserialize, Serialize};
+use zeroize::{Zeroize, Zeroizing};
 
-pub(crate) struct VaultMigration;
+/// The JSON Pointer of the token slot: this plugin's one D_SECRET_PATH.
+pub(crate) const TOKEN_POINTER: &str = "/token";
+/// The JSON Pointer of the operator CA slot: this plugin's one D_TRUST_PATH.
+pub(crate) const CA_POINTER: &str = "/ca_cert_pem";
+/// Core's ceiling for an instance's `timeout_ms` (§12.22: numbers up to 600,000).
+const MAX_TIMEOUT_MS: u64 = 600_000;
 
-impl Migrate for VaultMigration {
-    type Kind = busbar_contract::plugin::markers::SecretKind;
-    fn migrate(settings: serde_json::Value, from: &str) -> Migrated {
-        let inline_token = before_reference_only_tokens(from)
-            && settings
-                .get(crate::TOKEN_KEY)
-                .is_some_and(serde_json::Value::is_string);
-        let mut migrated = Migrated::unchanged(settings);
-        if inline_token {
-            migrated.needs.push(MigrateNeed::ExternalizeSecret {
-                path: vec![crate::TOKEN_KEY.to_string()],
-            });
-            migrated.report.push(
-                "settings.token: requested secure-file extraction of the old inline credential; \
-                 the credential value is withheld from this report."
-                    .to_string(),
-            );
+/// A secret position as core wrote it, or the 1.x literal an unstamped boot leaves in place.
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum Token {
+    Handle {
+        #[serde(rename = "$secret")]
+        secret: u32,
+    },
+    Literal(String),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Trust {
+    #[serde(rename = "$trust")]
+    trust: u32,
+}
+
+/// Every key this plugin's bag has had, current and older.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Bag {
+    addr: String,
+    token: Token,
+    #[serde(default)]
+    ca_cert_pem: Option<Trust>,
+    #[serde(default)]
+    timeout_secs: Option<u64>,
+}
+
+impl Drop for Bag {
+    fn drop(&mut self) {
+        if let Token::Literal(s) = &mut self.token {
+            s.zeroize();
         }
-        migrated
     }
 }
 
-fn before_reference_only_tokens(from: &str) -> bool {
-    let version = from.strip_prefix('v').unwrap_or(from);
-    let version = version.split(['-', '+']).next().unwrap_or(version);
-    let mut parts = version.split('.');
-    let parsed = (
-        parts.next().and_then(|n| n.parse::<u64>().ok()),
-        parts.next().and_then(|n| n.parse::<u64>().ok()),
-        parts.next().and_then(|n| n.parse::<u64>().ok()),
+/// The canonical bag: the current keys only, borrowed from the bag it was read from.
+#[derive(Serialize)]
+struct Canonical<'a> {
+    addr: &'a str,
+    token: &'a Token,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ca_cert_pem: Option<&'a Trust>,
+}
+
+/// How a token reaches a request.
+pub(crate) enum TokenSource {
+    /// A custody handle: resolved by a SECRET Need on every call, never held.
+    Handle(SecretHandle),
+    /// The 1.x literal of the boot that converted it; wiped when the instance drops.
+    Literal(Zeroizing<String>),
+}
+
+/// What `settled` writes after INSTANCE: the canonical bag (CONFIG) and each core fragment (CORE_CFG).
+pub(crate) struct Settled {
+    pub config: Zeroizing<Vec<u8>>,
+    /// (section, value JSON), name always empty.
+    pub core_cfg: Vec<(u32, Vec<u8>)>,
+}
+
+/// The bag in the form the instance runs on.
+pub(crate) struct Read {
+    pub addr: String,
+    pub token: TokenSource,
+    pub trust: TrustHandle,
+    pub settled: Option<Settled>,
+}
+
+fn refuse(why: &str) -> String {
+    format!("invalid hashicorp-vault plugin config: {why}")
+}
+
+/// Parse the settings bytes (current or older) and judge each value, so `check` and `open` refuse what could
+/// never serve, naming the key. The texts this crate words never quote a value.
+///
+/// # Errors
+/// The operator-facing refusal text.
+pub(crate) fn read(config: &[u8]) -> Result<Read, String> {
+    if config.iter().all(u8::is_ascii_whitespace) {
+        return Err(
+            "hashicorp-vault plugin requires config (addr, token); none provided".to_owned(),
+        );
+    }
+    let bag: Bag =
+        sonic_rs::from_slice(config).map_err(|e| refuse(&crate::reference::plain(&e)))?;
+    if !crate::reference::addr_is_a_server_url(&bag.addr) {
+        return Err(refuse(
+            "`addr` must be an http:// or https:// URL naming the Vault server (e.g. https://vault.internal:8200), \
+             with no query or fragment",
+        ));
+    }
+    if bag.timeout_secs == Some(0) {
+        return Err(refuse("`timeout_secs` must be at least 1"));
+    }
+    if matches!(&bag.token, Token::Literal(s) if s.is_empty()) {
+        return Err(refuse("`token` must not be empty"));
+    }
+    let settled = settled(&bag)?;
+    Ok(Read {
+        addr: bag.addr.clone(),
+        token: match &bag.token {
+            Token::Handle { secret } => TokenSource::Handle(SecretHandle(*secret)),
+            Token::Literal(s) => TokenSource::Literal(Zeroizing::new(s.clone())),
+        },
+        trust: bag
+            .ca_cert_pem
+            .as_ref()
+            .map_or(TrustHandle::NONE, |t| TrustHandle(t.trust)),
+        settled,
+    })
+}
+
+/// The canonical bag and core fragments of an older bag; `None` for a current one.
+fn settled(bag: &Bag) -> Result<Option<Settled>, String> {
+    let literal = matches!(bag.token, Token::Literal(_));
+    if bag.timeout_secs.is_none() && !literal {
+        return Ok(None);
+    }
+    let canonical = Canonical {
+        addr: &bag.addr,
+        token: &bag.token,
+        ca_cert_pem: bag.ca_cert_pem.as_ref(),
+    };
+    let config = Zeroizing::new(
+        sonic_rs::to_vec(&canonical).map_err(|e| refuse(&crate::reference::plain(&e)))?,
     );
-    matches!(parsed, (Some(1), Some(minor), Some(_)) if minor < 6) && parts.next().is_none()
+    let mut core = Vec::new();
+    if let Some(secs) = bag.timeout_secs {
+        let ms = secs.saturating_mul(1000).min(MAX_TIMEOUT_MS);
+        core.push((
+            core_cfg::LIMITS,
+            format!("{{\"timeout_ms\":{ms}}}").into_bytes(),
+        ));
+    }
+    if literal {
+        core.push((core_cfg::LIFT, format!("\"{TOKEN_POINTER}\"").into_bytes()));
+    }
+    Ok(Some(Settled {
+        config,
+        core_cfg: core,
+    }))
 }

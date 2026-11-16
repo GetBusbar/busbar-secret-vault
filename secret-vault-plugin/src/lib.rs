@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The Vault secret module as a droppable `kind: secret` plugin: the logic crate re-exported whole,
-//! with its SDK door exported for the host loader.
+//! The Vault secret source as a droppable `kind: secret` plugin: the logic crate's header, exported for the
+//! host loader. Glue only (IF §7.7).
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
-pub use busbar_secret_vault::{door, MACRO_DOOR};
+pub use busbar_secret_vault::PLUGIN;
 
-// The exported door, behind `dropped-in` (the cdylib build only): the macro's `#[no_mangle]` symbol is
-// the one `unsafe` exemption, and exports `busbar_plugin_door` for the host loader.
-#[cfg(feature = "dropped-in")]
-busbar_contract::export_door!(busbar_secret_vault::door);
+/// The one exported symbol, `busbar_plugin`. `export!`'s `#[unsafe(no_mangle)]` is the only unsafe token a plugin
+/// image carries (UNSAFE-MIN r3.1); it lives in the macro, so this crate writes none.
+#[allow(
+    unsafe_code,
+    reason = "export! expands the one #[unsafe(no_mangle)] symbol (UNSAFE-MIN r3.1); no unsafe is written here"
+)]
+mod exported {
+    busbar_plugin_abi::export!(busbar_secret_vault::PLUGIN);
+}
