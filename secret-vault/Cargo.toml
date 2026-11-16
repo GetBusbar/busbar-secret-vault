@@ -5,44 +5,32 @@ version = "1.6.0"
 publish = false            # linked into busbar at a pinned rev, or shipped as a signed tarball; never to crates.io
 edition = "2021"
 rust-version.workspace = true
-description = "The HashiCorp Vault source for busbar's kind:secret plugin family, on the secret kind's memory ABI: reads a field out of a Vault KV v2 secret through the host's http exchange, authenticating with the kernel-resolved X-Vault-Token."
+description = "The HashiCorp Vault source for busbar's kind:secret plugin family on the MIN-3 plugin ABI: reads a field out of a Vault KV v2 secret through the host's FETCH Need, authenticating with the custody-resolved X-Vault-Token."
 license = "Apache-2.0"
 
 [lib]
-# rlib only: the logic and its door. A build that LINKS this crate registers `door::door` as its
-# row (no symbol is exported from here); the dropped-in cdylib is `busbar-secret-vault-plugin`
-# (same repo), which exports the same door as `busbar_plugin_door`.
+# rlib only: the logic. A build that LINKS this crate registers `PLUGIN` (no symbol is exported from
+# here); the dropped-in cdylib is `busbar-secret-vault-plugin` (same repo), which exports it.
 crate-type = ["rlib"]
 
 [dependencies]
-# The ONE busbar crate a plugin names (contract only), pinned by git rev to `.busbar-ref`.
-busbar-contract = { workspace = true }
+# The ONE busbar crate a plugin names (rule 1a), pinned by git rev to `.busbar-ref`.
+busbar-plugin-abi = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
-# The status rendering 1.5.5's errors printed ("503 Service Unavailable"): the same `http` crate
-# 1.5.5's client rendered it with. No I/O: the plugin never opens a socket.
+# The sanctioned config and response parser (AGREED 223): the bag, the reference, the KV v2 body.
+sonic-rs = { workspace = true }
+# The status rendering 1.5.5's errors printed ("503 Service Unavailable") and the `addr` check:
+# the same `http` crate 1.5.5 used. No I/O: the plugin never opens a socket.
 http = { workspace = true }
-# Fleet libraries preserve WHATWG request targets.
+# The request URL is built and normalised as 1.5.5's `url` crate did.
 url = { workspace = true }
-# A `ca_cert_pem` is read as PEM by rustls-pki-types and each block checked as an X.509 trust
-# anchor by webpki (no connection is made: the host builds the TLS session).
-rustls-pki-types = { workspace = true }
-webpki = { workspace = true }
-# Every secret copy the plugin holds is wiped when released (the token, the request head, the
-# response body, the parsed value).
+# Every secret copy the plugin holds is wiped when released (the token, the response body, the value).
 zeroize = { workspace = true }
 
 [dev-dependencies]
-# The CA fixtures are built and taken apart as base64 DER.
-base64 = { workspace = true }
-busbar-contract = { workspace = true, features = ["test-seal"] }
-# The plugin test facade (SDK-SAFE-TEST-HOST): tests/needs.rs reads the door's Statement through
-# its rendering, with no unsafe. Dev-only, never in the plugin's closure.
-busbar-plugin-test = { workspace = true }
+# The settings schema is checked against the shapes the plugin accepts (dev-only, never in the closure).
 jsonschema = { workspace = true }
-# The live-Vault test's stand-in for the host's framed exchange: a real HTTP client, test-only,
-# never in the plugin's closure.
-reqwest = { workspace = true, features = ["blocking"] }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

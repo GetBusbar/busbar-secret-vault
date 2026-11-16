@@ -1,7 +1,7 @@
 <!-- fleet:header:begin (rendered by `busbar-release plugin heal` from example-private/busbar-release template/ and busbar's plugins.yaml; edit it there) -->
 # busbar-secret-vault
 
-The HashiCorp Vault secret backend as a droppable busbar plugin: a cdylib exporting the secret kind's memory ABI. Drop it in the plugins folder, add vault to secrets: with its addr/token settings, and reference secrets as { module: vault, settings: { path: "kv/data/name#field" } }.
+The HashiCorp Vault secret backend as a droppable busbar plugin: a cdylib exporting the secret kind's plugin header. Drop it in the plugins folder, add vault to secrets: with its addr/token settings, and reference secrets as { module: vault, settings: { path: "kv/data/name#field" } }.
 
 | kind | alias | crate | busbar | license |
 |---|---|---|---|---|
@@ -18,9 +18,9 @@ secrets engine over its HTTP API — a genuine client (no mock), reading
 one field out of a `kv-v2` entry and authenticating with a pre-obtained
 `X-Vault-Token`.
 
-It exports the secret kind's door (via
-[`busbar-contract`](https://github.com/GetBusbar/busbar/tree/main/crates/busbar-contract))
-and is loaded in-process by busbar over the secret kind's memory ABI —
+It exports the secret kind's header (via
+[`busbar-plugin-abi`](https://github.com/GetBusbar/busbar/tree/main/crates/busbar-plugin-abi))
+and is loaded in-process by busbar over the MIN-3 plugin ABI —
 compiled in, or `dlopen`'d as a signed cdylib, never a separate process.
 
 ### Versioning
@@ -45,17 +45,16 @@ or an on-disk file.
 ### Design
 
 This repo brings 100% of what it needs — a 2-crate Cargo workspace on the
-secret kind's **memory ABI** (`busbar_contract::abi::secret`):
+secret kind's **MIN-3 plugin ABI** (`busbar_plugin_abi`):
 
 - **`secret-vault/`** (crate `busbar-secret-vault`, `forbid(unsafe_code)` outside tests)
   — the sans-IO Vault KV v2 client (field addressing, the request it
   sends, the 1 MiB response cap, and 404/403/5xx error classification)
-  and its door, `door::door`: every slot a safe SDK slot over the secret
-  kind's table. A busbar build that compiles the plugin in links this
-  crate and registers that door.
+  and its `PLUGIN` header (`plugin!(Secret, Vault)`). A busbar build that
+  compiles the plugin in links this crate and registers that header.
 - **`secret-vault-plugin/`** (crate `busbar-secret-vault-plugin`) — the
-  thin `cdylib` that exports the same door as `busbar_plugin_door`, so
-  compiled in or dropped in, the kernel reaches the same table.
+  thin `cdylib` that exports the same header as `busbar_plugin`, so
+  compiled in or dropped in, the host reaches the same plugin.
 
 The plugin never opens a socket, dials or does TLS. Its one read goes
 through the host's framed one-shot http exchange over its declared need
@@ -127,8 +126,8 @@ the version CI uses. busbar is a pinned git dependency (see
 [Dependencies](#dependencies) below).
 
 ```sh
-cargo build --release -p busbar-secret-vault-plugin --features dropped-in   # the dropped-in cdylib: target/release/libbusbar_secret_vault_plugin.{so,dylib}
-BUSBAR_PLUGIN_CDYLIB="$PWD/target/release/libbusbar_secret_vault_plugin.so" cargo test --release   # unit tests + the linked/dropped-in tests; the plugin tests need the absolute path of the cdylib built above (.dylib on macOS)
+cargo build --release -p busbar-secret-vault-plugin   # the dropped-in cdylib: target/release/libbusbar_secret_vault_plugin.{so,dylib}
+cargo test --release   # unit tests + the safe-test-host suites (no cdylib path needed)
 cargo clippy --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
@@ -139,10 +138,8 @@ cargo fmt --all -- --check
 depends on it as a normal workspace path dependency (`../secret-vault`).
 
 The one [busbar](https://github.com/GetBusbar/busbar) crate either crate
-names is `busbar-contract` — the plugin contract, whose `abi::sdk` module
-carries the door macros. The plugin crate's tests also take, as
-dev-dependencies only, `busbar-plugin-loader` (the linked + dropped-in
-tests). No other plugin is a dependency of any kind; the end-to-end exchange
+names is `busbar-plugin-abi` (the SDK: `plugin!`, `export!`, the kind traits). The tests take, as the one
+dev-dependency, `busbar-plugin-test` (the safe test host; no unsafe). No other plugin is a dependency of any kind; the end-to-end exchange
 tests that needed a real transport belong to QA (GetBusbar/busbar #217). The busbar crates are **git
 dependencies pinned to one busbar commit**: the `rev` in the root
 `Cargo.toml`'s `[workspace.dependencies]` table (the members take it with
@@ -184,7 +181,7 @@ plugins:
 
 secrets:
   vault:
-    settings:
+    config:
       addr: "https://vault.internal:8200"
       token: { env: VAULT_TOKEN }
 
@@ -205,25 +202,15 @@ get`/the Vault UI show), with the field to extract named either as a
 
 ## Tests
 
-`cargo test` (run at the workspace root, with `BUSBAR_PLUGIN_CDYLIB` set as under [Build](#build)) runs:
+`cargo test` (run at the workspace root, in CI) runs:
 
-- `busbar-secret-vault`'s hermetic unit tests: reference parsing, the
-  request it builds, response error classes and safe diagnostics (a transport failure includes the host's cause), the
-  body cap, a pending exchange, the config refusals, and the door's
-  slots (READY with the material written into the host's buffer under no
-  lease, FAILED with its `ERROR_KIND_*`, PENDING then resumed). One test reads a real Vault
-  dev-mode server, gated on `BUSBAR_TEST_VAULT_ADDR` /
-  `BUSBAR_TEST_VAULT_TOKEN` (hard-fails under `CI` when unset), through
-  the sans-IO client with a test-side HTTP exchange;
-- `secret-vault-plugin/tests/conformance.rs`: the linked door and the
-  built cdylib, loaded through busbar's real loader, driven through the
-  secret kind's table over one script and compared, with RED arms for a
-  wrong kind, a Statement mismatch and a wrong config.
+- `busbar-secret-vault`'s hermetic unit tests: reference parsing, the request it builds, response error classes and
+  safe diagnostics, the body cap, the config refusals and the 1.5.5 migration (`secret-vault/src/tests.rs`);
+- `secret-vault-plugin/tests/suites.rs`: the plugin through `busbar-plugin-test`'s secret and migrate suites
+  (describe, open, `check`'s endpoint, resolve through FakeNeeds; C-LIMITS and C-LIFT);
+- `secret-vault-plugin/tests/abi_scan.rs`: R131, no unsafe outside the boundary.
 
-```sh
-docker run --rm -p 8200:8200 --cap-add=IPC_LOCK -e VAULT_DEV_ROOT_TOKEN_ID=root hashicorp/vault
-BUSBAR_TEST_VAULT_ADDR=http://127.0.0.1:8200 BUSBAR_TEST_VAULT_TOKEN=root cargo test -p busbar-secret-vault
-```
+The real-Vault and real-transport end-to-end cases belong to QA (GetBusbar/busbar #217).
 
 ## License
 
