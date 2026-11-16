@@ -17,6 +17,10 @@ const TOKEN: &str = r#"{"module":"fixture-source","settings":{"name":"vault-toke
 const URL: &str = "https://vault.example:8200/v1/kv/data/openai";
 const KV2: &[u8] =
     br#"{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}"#;
+/// A reference well-formed for this plugin that names no secret: the suite requires REFUSED R_NOT_FOUND, which
+/// Vault's 404 for its path gives.
+const ABSENT: &[u8] = br##"{"path":"kv/data/busbar-suite-no-such-secret-7f3a#api_key"}"##;
+const ABSENT_URL: &str = "https://vault.example:8200/v1/kv/data/busbar-suite-no-such-secret-7f3a";
 
 fn operator(extra: &str) -> Vec<u8> {
     format!(r#"{{"addr":"https://vault.example:8200","token":{TOKEN}{extra}}}"#).into_bytes()
@@ -30,13 +34,27 @@ fn needs() -> FakeNeeds {
     needs
 }
 
+/// The secret suite's Needs: every resolve is one FETCH and each scripted answer is used once, so the known
+/// path is scripted for every resolve the suite makes (two instances, repeated and concurrent), and the absent
+/// path answers 404.
+fn suite_needs() -> FakeNeeds {
+    let mut needs = FakeNeeds::new();
+    needs.secret("/token", b"s.live-token");
+    for _ in 0..16 {
+        needs.fetch("GET", URL, 200, &[], KV2);
+    }
+    needs.fetch("GET", ABSENT_URL, 404, &[], b"{\"errors\":[]}");
+    needs
+}
+
 #[test]
 fn the_secret_suite_resolves_a_reference_through_fetch() {
     suites::secret(
         &PLUGIN,
         &operator(""),
-        needs(),
+        suite_needs(),
         &[(br##"{"path":"kv/data/openai#api_key"}"##, b"sk-live")],
+        &[ABSENT],
     );
 }
 
@@ -45,11 +63,12 @@ fn the_secret_suite_resolves_the_two_key_form() {
     suites::secret(
         &PLUGIN,
         &operator(""),
-        needs(),
+        suite_needs(),
         &[(
             br#"{"path":"kv/data/openai","field":"api_key"}"#,
             b"sk-live",
         )],
+        &[ABSENT],
     );
 }
 
