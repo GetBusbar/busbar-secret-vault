@@ -46,6 +46,14 @@ fn kv2(data: &str) -> String {
     format!(r#"{{"data":{{"data":{data},"metadata":{{"version":3}}}}}}"#)
 }
 
+#[test]
+fn extracted_material_uses_the_shared_secure_owner() {
+    let body = kv2(r#"{"api_key":"shared-custody"}"#);
+    let value: busbar_plugin_abi::secure::SecureVec =
+        judge("kv/data/openai", "api_key", URL, 200, None, body.as_bytes()).unwrap();
+    assert_eq!(value.as_slice(), b"shared-custody");
+}
+
 // ---- the reference ----
 
 #[test]
