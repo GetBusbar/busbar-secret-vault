@@ -123,3 +123,57 @@ fn a_bag_that_could_never_serve_is_refused_config() {
         MigrateExpect::Refused(R_CONFIG),
     );
 }
+
+#[test]
+fn native_resolve_preserves_escaped_and_structured_values_in_shared_custody() {
+    use busbar_plugin_abi::secure::SecureVec;
+    use busbar_plugin_test::suites::harness::Harness;
+    use busbar_plugin_test::CallCx;
+    use std::time::{Duration, Instant};
+
+    let cases: &[(&[u8], &[u8])] = &[
+        (
+            br#"{"data":{"data":{"api_key":"line\n\u00e9"}}}"#,
+            "line\né".as_bytes(),
+        ),
+        (
+            br#"{"data":{"data":{"api_key": { "a": [1, true], "b": " x " }}}}"#,
+            br#"{"a":[1,true],"b":" x "}"#,
+        ),
+    ];
+    let mut needs = FakeNeeds::new();
+    needs.secret("/token", b"s.native-custody-token");
+    for (body, _) in cases {
+        needs.fetch(
+            "GET",
+            URL,
+            200,
+            &[("X-Private-Value", b"header-custody")],
+            body,
+        );
+    }
+    let harness = Harness::admit(&PLUGIN, needs).expect("native secret admission");
+    harness
+        .check("vault-native", &operator(""))
+        .expect("native endpoint declaration");
+    let port = harness
+        .open_secret("vault-native", &operator(""))
+        .expect("native open");
+    for (id, (_, expected)) in cases.iter().enumerate() {
+        let answer = harness
+            .block_on(port.resolve(
+                CallCx {
+                    deadline: Instant::now() + Duration::from_secs(10),
+                    request_id: id as u64,
+                    stack: Default::default(),
+                },
+                br##"{"path":"kv/data/openai#api_key"}"##,
+            ))
+            .expect("native resolve");
+        let value: SecureVec = answer.value;
+        assert_eq!(value.as_slice(), *expected);
+        assert!(answer.lease_s.is_none());
+    }
+    assert_eq!(harness.seen().len(), cases.len());
+    harness.assert_needs_declared("native Vault shared custody");
+}

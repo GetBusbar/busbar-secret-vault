@@ -21,9 +21,10 @@ use std::fmt;
 
 use busbar_plugin_abi::need::{SecretHandle, TrustHandle};
 use busbar_plugin_abi::records::core_cfg;
+use busbar_plugin_abi::secure::SecureVec;
 use serde::de::{self, MapAccess, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroize;
 
 /// The JSON Pointer of the token slot: this plugin's one D_SECRET_PATH.
 pub(crate) const TOKEN_POINTER: &str = "/token";
@@ -142,12 +143,12 @@ pub(crate) enum TokenSource {
     /// A custody handle: resolved by a SECRET Need on every call, never held.
     Handle(SecretHandle),
     /// The 1.x literal of the boot that converted it; wiped when the instance drops.
-    Literal(Zeroizing<String>),
+    Literal(SecureVec),
 }
 
 /// What `settled` writes after INSTANCE: the canonical bag (CONFIG) and each core fragment (CORE_CFG).
 pub(crate) struct Settled {
-    pub config: Zeroizing<Vec<u8>>,
+    pub config: SecureVec,
     /// (section, value JSON), name always empty.
     pub core_cfg: Vec<(u32, Vec<u8>)>,
 }
@@ -194,7 +195,7 @@ pub(crate) fn read(config: &[u8]) -> Result<Read, String> {
         addr: bag.addr.clone(),
         token: match &bag.token {
             Token::Handle { secret } => TokenSource::Handle(SecretHandle(*secret)),
-            Token::Literal(s) => TokenSource::Literal(Zeroizing::new(s.clone())),
+            Token::Literal(s) => TokenSource::Literal(SecureVec::from(s.as_bytes())),
         },
         trust: bag
             .ca_cert_pem
@@ -215,9 +216,9 @@ fn settled(bag: &Bag) -> Result<Option<Settled>, String> {
         token: &bag.token,
         ca_cert_pem: bag.ca_cert_pem.as_ref(),
     };
-    let config = Zeroizing::new(
-        sonic_rs::to_vec(&canonical).map_err(|e| refuse(&crate::reference::plain(&e)))?,
-    );
+    let mut config = SecureVec::new();
+    sonic_rs::to_writer(&mut config, &canonical)
+        .map_err(|e| refuse(&crate::reference::plain(&e)))?;
     let mut core = Vec::new();
     if let Some(secs) = bag.timeout_secs {
         let ms = secs.saturating_mul(1000).min(MAX_TIMEOUT_MS);
