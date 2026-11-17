@@ -216,9 +216,11 @@ fn settled(bag: &Bag) -> Result<Option<Settled>, String> {
         token: &bag.token,
         ca_cert_pem: bag.ca_cert_pem.as_ref(),
     };
-    let mut config = SecureVec::new();
-    sonic_rs::to_writer(&mut config, &canonical)
-        .map_err(|e| refuse(&crate::reference::plain(&e)))?;
+    // Sonic's current writer requires WriteExt, not io::Write. Keep this final-allocation
+    // adoption until the shared unbuffered JSON writer supplies secure first-byte output.
+    let config = SecureVec::from(
+        sonic_rs::to_vec(&canonical).map_err(|e| refuse(&crate::reference::plain(&e)))?,
+    );
     let mut core = Vec::new();
     if let Some(secs) = bag.timeout_secs {
         let ms = secs.saturating_mul(1000).min(MAX_TIMEOUT_MS);
