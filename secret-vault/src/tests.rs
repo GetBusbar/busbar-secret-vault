@@ -46,6 +46,14 @@ fn kv2(data: &str) -> String {
     format!(r#"{{"data":{{"data":{data},"metadata":{{"version":3}}}}}}"#)
 }
 
+#[test]
+fn extracted_material_uses_the_shared_secure_owner() {
+    let body = kv2(r#"{"api_key":"shared-custody"}"#);
+    let value: busbar_plugin_abi::secure::SecureVec =
+        judge("kv/data/openai", "api_key", URL, 200, None, body.as_bytes()).unwrap();
+    assert_eq!(value.as_slice(), b"shared-custody");
+}
+
 // ---- the reference ----
 
 #[test]
@@ -400,7 +408,7 @@ fn a_literal_token_is_left_in_place_and_lifted_by_pointer() {
     assert_eq!(settled.core_cfg[0].1, br#""/token""#);
     assert!(!String::from_utf8_lossy(&settled.core_cfg[0].1).contains(LITERAL));
     // This boot serves on the literal.
-    assert!(matches!(&read.token, TokenSource::Literal(s) if s.as_str() == LITERAL));
+    assert!(matches!(&read.token, TokenSource::Literal(s) if s.as_slice() == LITERAL.as_bytes()));
 }
 
 #[test]

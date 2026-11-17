@@ -17,8 +17,8 @@ use busbar_plugin_abi::fail::{
     refused::{R_DENIED, R_INVALID, R_NOT_FOUND},
     Fail,
 };
+use busbar_plugin_abi::secure::SecureVec;
 use sonic_rs::JsonValueTrait as _;
-use zeroize::Zeroizing;
 
 /// Upper bound on a Vault KV v2 response body: generous headroom over a handful of short fields, while bounding
 /// the allocation against a hostile or misbehaving endpoint. The FETCH asks for one byte more, so a complete
@@ -45,7 +45,7 @@ pub(crate) fn judge(
     status: u16,
     retry_after_s: Option<u64>,
     body: &[u8],
-) -> Result<Zeroizing<Vec<u8>>, Fail> {
+) -> Result<SecureVec, Fail> {
     if status == 404 {
         return Err(Fail::refused_because(
             R_NOT_FOUND,
@@ -138,7 +138,7 @@ fn not_json(vault_path: &str, cause: &sonic_rs::Error) -> Fail {
 }
 
 /// `data.data.<field>` of the KV v2 body.
-fn extract(vault_path: &str, field: &str, body: &[u8]) -> Result<Zeroizing<Vec<u8>>, Fail> {
+fn extract(vault_path: &str, field: &str, body: &[u8]) -> Result<SecureVec, Fail> {
     // The whole body must be JSON; after that, an error finding `data.data` is structure, not syntax.
     match sonic_rs::get(body, std::iter::empty::<&str>()) {
         Ok(root) if root.is_object() => {}
@@ -176,9 +176,10 @@ fn extract(vault_path: &str, field: &str, body: &[u8]) -> Result<Zeroizing<Vec<u
         let inner = &raw[1..raw.len() - 1];
         let text = if inner.contains('\\') {
             let decoded: String = sonic_rs::from_str(raw).map_err(|e| not_json(vault_path, &e))?;
-            Zeroizing::new(decoded.into_bytes())
+            // Parser-owned string allocation remains a shared JSON decode-custody follow-up.
+            SecureVec::from(decoded.into_bytes())
         } else {
-            Zeroizing::new(inner.as_bytes().to_vec())
+            SecureVec::from(inner.as_bytes())
         };
         if text.is_empty() {
             return Err(empty_or_null("EMPTY"));
@@ -190,12 +191,12 @@ fn extract(vault_path: &str, field: &str, body: &[u8]) -> Result<Zeroizing<Vec<u
 
 /// `raw` JSON text without the insignificant whitespace outside its strings: what 1.5.5's value printing wrote
 /// for a number, a boolean, an array or an object, in an exactly sized, wiped buffer.
-fn compact(raw: &str) -> Zeroizing<Vec<u8>> {
-    let mut out = Zeroizing::new(Vec::with_capacity(raw.len()));
+fn compact(raw: &str) -> SecureVec {
+    let mut out = SecureVec::with_capacity(raw.len()).expect("secure JSON output allocation");
     let (mut in_string, mut escaped) = (false, false);
     for &b in raw.as_bytes() {
         if in_string {
-            out.push(b);
+            out.extend_from_slice(&[b]);
             if escaped {
                 escaped = false;
             } else if b == b'\\' {
@@ -205,9 +206,9 @@ fn compact(raw: &str) -> Zeroizing<Vec<u8>> {
             }
         } else if b == b'"' {
             in_string = true;
-            out.push(b);
+            out.extend_from_slice(&[b]);
         } else if !matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
-            out.push(b);
+            out.extend_from_slice(&[b]);
         }
     }
     out
