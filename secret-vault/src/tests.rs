@@ -408,7 +408,7 @@ fn a_literal_token_is_left_in_place_and_lifted_by_pointer() {
     assert_eq!(settled.core_cfg[0].1, br#""/token""#);
     assert!(!String::from_utf8_lossy(&settled.core_cfg[0].1).contains(LITERAL));
     // This boot serves on the literal.
-    assert!(matches!(&read.token, TokenSource::Literal(s) if s.as_str() == LITERAL));
+    assert!(matches!(&read.token, TokenSource::Literal(s) if s.as_slice() == LITERAL.as_bytes()));
 }
 
 #[test]

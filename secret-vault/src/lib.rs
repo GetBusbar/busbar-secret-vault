@@ -57,8 +57,8 @@ use busbar_plugin_abi::need::need::{self as step, Fetch, NeedErr};
 use busbar_plugin_abi::need::{egress, ChainBytes, TrustHandle};
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
 use busbar_plugin_abi::records::{settled as answer, Full, Out, Reply, Writer as _};
+use busbar_plugin_abi::secure::SecureVec;
 use busbar_plugin_abi::{secret, Secret};
-use zeroize::Zeroizing;
 
 use migrate::{Settled, TokenSource, CA_POINTER, TOKEN_POINTER};
 
@@ -161,7 +161,7 @@ impl Secret for Vault {
         let fetched = step::fetch(&call)
             .await
             .map_err(|e| transport_fail(&url, e))?;
-        let body = Zeroizing::new(fetched.body);
+        let body = fetched.body;
         let retry_after = fetched
             .headers
             .iter()
@@ -185,12 +185,12 @@ impl Vault {
     /// The token's bytes for one request: custody's, by handle, or the 1.x literal of the converting boot. It
     /// must be non-empty and free of control characters (every C0 control but TAB, and DEL: RFC 9110 field
     /// values cannot carry them, so no `X-Vault-Token` header could).
-    async fn token_bytes(&self, url: &str) -> Result<Zeroizing<Vec<u8>>, Fail> {
+    async fn token_bytes(&self, url: &str) -> Result<SecureVec, Fail> {
         let token = match &self.token {
             TokenSource::Handle(handle) => step::secret(*handle)
                 .await
                 .map_err(|e| transport_fail(url, e))?,
-            TokenSource::Literal(text) => Zeroizing::new(text.as_bytes().to_vec()),
+            TokenSource::Literal(text) => text.clone(),
         };
         if token.is_empty() {
             return Err(Fail::refused_because(
