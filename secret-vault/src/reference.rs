@@ -5,8 +5,8 @@
 //!
 //! A reference names the field to extract in one of two ways:
 //!
-//! - `{ "path": "kv/data/openai#api_key" }`: the `#field` suffix; `path` is split on the LAST `#`.
-//! - `{ "path": "kv/data/openai", "field": "api_key" }`: two keys. When both are given, `field` wins.
+//! - `{ "path": "kv/data/app#password" }`: the `#field` suffix; `path` is split on the LAST `#`.
+//! - `{ "path": "kv/data/app", "field": "password" }`: two keys. When both are given, `field` wins.
 //!
 //! The URL is `{addr}/v1/{path}`, parsed as 1.5.5's `url` crate parsed it: `\` becomes `/`, `.` segments are
 //! dropped, `..` pops the segment before it, tabs and newlines are removed, and a `#` starts the URL fragment,
@@ -53,8 +53,8 @@ fn blank_path() -> Fail {
 }
 
 /// The `(vault path, field)` of `path` and the optional `field` key. With a `field` key, `path` is kept whole (a
-/// `#` left in it starts the request URL's fragment, as in 1.5.5); without, `path` is split on its last `#`.
-fn split(path: String, field: Option<String>) -> Result<(String, String), Fail> {
+/// `#` left in it starts the request URL's fragment, as in 1.5.5); without, `path` is cut at its last `#`.
+fn split(mut path: String, field: Option<String>) -> Result<(String, String), Fail> {
     if path.trim().is_empty() {
         return Err(blank_path());
     }
@@ -68,10 +68,14 @@ fn split(path: String, field: Option<String>) -> Result<(String, String), Fail> 
     }
     match path.rsplit_once('#') {
         Some((p, f)) if p.trim().is_empty() && !f.is_empty() => Err(blank_path()),
-        Some((p, f)) if !p.is_empty() && !f.trim().is_empty() => Ok((p.to_owned(), f.to_owned())),
+        Some((p, f)) if !p.is_empty() && !f.trim().is_empty() => {
+            let (cut, field) = (p.len(), f.to_owned());
+            path.truncate(cut);
+            Ok((path, field))
+        }
         _ => Err(invalid(format!(
             "vault secret reference must name a field to extract: either add a `field` key, or suffix `path` \
-             with `#<field>` (e.g. \"kv/data/openai#api_key\"); got path {path:?}"
+             with `#<field>` (e.g. \"kv/data/app#password\"); got path {path:?}"
         ))),
     }
 }
@@ -81,44 +85,46 @@ pub(crate) fn base(addr: &str) -> String {
     without_userinfo(addr.trim_end_matches('/'))
 }
 
-/// Whether `addr` (its userinfo aside, which is stripped as a credential) is an absolute `http` or `https` URL
-/// with a host and no query or fragment: the base every request URL is built on.
-pub(crate) fn addr_is_a_server_url(addr: &str) -> bool {
-    let addr = base(addr);
-    if addr.contains(['?', '#']) {
-        return false;
-    }
-    match addr.parse::<http::Uri>() {
-        Ok(u) => {
+/// Whether `base` (an `addr` without its userinfo, which is stripped as a credential) is an absolute `http` or
+/// `https` URL with a host and no query or fragment: what every request URL is built on.
+pub(crate) fn is_a_server_url(base: &str) -> bool {
+    !base.contains(['?', '#'])
+        && base.parse::<http::Uri>().is_ok_and(|u| {
             matches!(u.scheme_str(), Some("http" | "https"))
                 && u.host().is_some_and(|h| !h.is_empty())
-        }
-        Err(_) => false,
-    }
+        })
+}
+
+/// `{base}/v1/`, the prefix of every request URL, as the `url` crate writes it. A base that crate cannot parse is
+/// kept as written; each request then fails on it, naming it.
+pub(crate) fn api(base: &str) -> String {
+    let raw = format!("{base}/v1/");
+    url::Url::parse(&raw).map_or(raw, String::from)
 }
 
 /// The URL a read of `vault_path` goes to, normalised as the `url` crate parses `{addr}/v1/{path}`; the fragment
-/// a `#` starts is dropped.
+/// a `#` starts is dropped. `api` is [`api`]'s prefix, and the URL stays under it: the token rides the request, so
+/// a path that climbs out of the Vault API (`..`) is refused, never sent to whatever else answers on that host.
 ///
 /// # Errors
-/// FAILED `F_INTERNAL`: the request URL is not a valid `http(s)` URL.
-pub(crate) fn request_url(base: &str, vault_path: &str) -> Result<String, Fail> {
+/// REFUSED `R_INVALID`: the path leaves `{addr}/v1/`. FAILED `F_INTERNAL`: the request URL is not a valid URL.
+pub(crate) fn request_url(api: &str, vault_path: &str) -> Result<String, Fail> {
     let path = vault_path.trim_start_matches('/');
-    let mut raw = String::with_capacity(base.len() + "/v1/".len() + path.len());
-    raw.push_str(base);
-    raw.push_str("/v1/");
+    let mut raw = String::with_capacity(api.len() + path.len());
+    raw.push_str(api);
     raw.push_str(path);
-    let refuse = |cause: &str| {
+    let mut parsed = url::Url::parse(&raw).map_err(|e| {
         Fail::failed_because(
             F_INTERNAL,
-            format!("request to Vault ({raw}) failed: the request URL is not a valid URL: {cause}"),
+            format!("request to Vault ({raw}) failed: the request URL is not a valid URL: {e}"),
         )
-    };
-    let mut parsed = url::Url::parse(&raw).map_err(|e| refuse(&e.to_string()))?;
-    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-        return Err(refuse("relative URL without a base"));
-    }
+    })?;
     parsed.set_fragment(None);
+    if !parsed.as_str().starts_with(api) {
+        return Err(invalid(format!(
+            "vault secret reference path {vault_path:?} leaves the Vault API ({api}); a secret is read under it"
+        )));
+    }
     Ok(parsed.into())
 }
 
@@ -142,7 +148,7 @@ fn without_userinfo(addr: &str) -> String {
 /// A parser error as text that can be shown: sonic-rs appends a fragment of the input near the error (a
 /// `\n\n\t...` block) and serde quotes a string it did not expect, so the text is cut to its first line and any
 /// quoted string value in it is replaced. A body, a bag or a reference may hold a credential.
-pub(crate) fn plain(error: &sonic_rs::Error) -> String {
+pub(crate) fn plain(error: &impl fmt::Display) -> String {
     let text = error.to_string();
     let line = text.lines().next().unwrap_or_default();
     match line.find("string \"") {
@@ -152,8 +158,8 @@ pub(crate) fn plain(error: &sonic_rs::Error) -> String {
 }
 
 /// A settings object read as a JSON object and nothing else. serde's derived struct visitor also takes a JSON
-/// array as the fields in declaration order, and sonic-rs hands it one, so `["kv/data/openai#x"]` would read as
-/// `{"path": "kv/data/openai#x"}`. This asks the parser for a map only; the fields are then read by `T`'s own
+/// array as the fields in declaration order, and sonic-rs hands it one, so `["kv/data/app#x"]` would read as
+/// `{"path": "kv/data/app#x"}`. This asks the parser for a map only; the fields are then read by `T`'s own
 /// derive (`deny_unknown_fields`, defaults) straight from the parser, nothing buffered.
 pub(crate) struct Object<T>(pub T);
 

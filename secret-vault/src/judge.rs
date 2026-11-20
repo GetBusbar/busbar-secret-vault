@@ -9,7 +9,8 @@
 //! Only `data.data.<field>` is decoded, into a wiped buffer; every other value is skipped in place and never
 //! copied. A selected string is the material; a non-string value is written as its JSON text (1.5.5 printed
 //! the value it parsed), compacted. No refusal carries the token, the material, the body or the names of the
-//! fields it holds. An empty or null field is refused, never resolved empty.
+//! fields it holds. An empty or null field is refused, never resolved empty. Every read of a body wipes the
+//! stack it used on every exit, so no piece of the secret the reader spilled there outlives the read.
 
 use busbar_plugin_abi::fail::{
     fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S},
@@ -33,19 +34,21 @@ fn status_text(status: u16) -> String {
     }
 }
 
-/// The material a read yielded, or the classified refusal; its text never carries the token or the material.
+/// What `take` makes of the material a read yielded, or the classified refusal; its text never carries the token
+/// or the material. `take` is lent the material once: a plain string straight out of `body`, never copied here.
 ///
 /// # Errors
 /// REFUSED `R_NOT_FOUND`, `R_DENIED` or `R_INVALID`; FAILED `F_BUSY`, `F_UPSTREAM`, `F_LIMIT`, `F_PROTOCOL` or
 /// `F_INTERNAL`.
-pub(crate) fn judge(
+pub(crate) fn judge<T>(
     vault_path: &str,
     field: &str,
     url: &str,
     status: u16,
     retry_after_s: Option<u64>,
     body: &[u8],
-) -> Result<SecureVec, Fail> {
+    take: impl FnOnce(&[u8]) -> T,
+) -> Result<T, Fail> {
     if status == 404 {
         return Err(Fail::refused_because(
             R_NOT_FOUND,
@@ -114,7 +117,36 @@ pub(crate) fn judge(
         )
         .with_fact(FACT_BACKEND_STATUS, u64::from(status)));
     }
-    extract(vault_path, field, body)
+    let _wipe = StackWipe;
+    extract(vault_path, field, body, take)
+}
+
+/// How many 4 KiB frames [`wipe_stack`] zeroes below a read of a reply body: sonic-rs's SIMD reader spills 16-
+/// to 64-byte pieces of the body (the secret among them) into its own frames, and nothing clears a frame when
+/// it returns. The engine measured that residue within 36 KiB of the caller for a flat document in an
+/// unoptimised build and wipes 64 KiB plus 6 KiB per nesting level for its own secret JSON reads; the read
+/// here walks `data`, `data`, `<field>` (three levels; a skipped value is walked without recursion), so 82 KiB.
+const STACK_WIPE_FRAMES: usize = 21;
+
+/// Wipes the stack below its owner when it drops: on a return, on a refusal and on an unwind alike.
+struct StackWipe;
+
+impl Drop for StackWipe {
+    fn drop(&mut self) {
+        wipe_stack(STACK_WIPE_FRAMES);
+    }
+}
+
+/// Zero `frames` frames of 4 KiB, one below the other, below the caller. Each frame is observed after the
+/// inner call, so none is elided or reused before it is written.
+#[inline(never)]
+fn wipe_stack(frames: usize) {
+    let frame = [0_u8; 4096];
+    std::hint::black_box(&frame);
+    if frames > 1 {
+        wipe_stack(frames - 1);
+    }
+    std::hint::black_box(&frame);
 }
 
 fn not_kv2(vault_path: &str) -> Fail {
@@ -127,7 +159,7 @@ fn not_kv2(vault_path: &str) -> Fail {
     )
 }
 
-fn not_json(vault_path: &str, cause: &sonic_rs::Error) -> Fail {
+fn not_json(vault_path: &str, cause: &impl std::fmt::Display) -> Fail {
     Fail::failed_because(
         F_PROTOCOL,
         format!(
@@ -137,27 +169,30 @@ fn not_json(vault_path: &str, cause: &sonic_rs::Error) -> Fail {
     )
 }
 
-/// `data.data.<field>` of the KV v2 body.
-fn extract(vault_path: &str, field: &str, body: &[u8]) -> Result<SecureVec, Fail> {
-    // The whole body must be JSON; after that, an error finding `data.data` is structure, not syntax.
-    match sonic_rs::get(body, std::iter::empty::<&str>()) {
-        Ok(root) if root.is_object() => {}
-        Ok(_) => return Err(not_kv2(vault_path)),
-        Err(e) => return Err(not_json(vault_path, &e)),
-    }
-    match sonic_rs::get(body, ["data", "data"]) {
-        Ok(data) if data.is_object() => {}
-        _ => return Err(not_kv2(vault_path)),
+/// `data.data.<field>` of the KV v2 body, lent to `take`.
+fn extract<T>(
+    vault_path: &str,
+    field: &str,
+    body: &[u8],
+    take: impl FnOnce(&[u8]) -> T,
+) -> Result<T, Fail> {
+    // The whole body must be JSON, so a cut-off reply never yields a secret; after that a miss is structure.
+    if let Err(e) = sonic_rs::get(body, std::iter::empty::<&str>()) {
+        return Err(not_json(vault_path, &e));
     }
     let value = match sonic_rs::get(body, ["data", "data", field]) {
         Ok(v) => v,
-        Err(e) if e.is_not_found() => {
-            return Err(Fail::refused_because(
-                R_NOT_FOUND,
-                format!("Vault secret at path {vault_path:?} has no field {field:?}"),
-            ))
+        // Only a miss asks what was missing: `data.data` itself (not a KV v2 read), or the field in it.
+        Err(e) => {
+            return Err(match sonic_rs::get(body, ["data", "data"]) {
+                Ok(data) if data.is_object() && e.is_not_found() => Fail::refused_because(
+                    R_NOT_FOUND,
+                    format!("Vault secret at path {vault_path:?} has no field {field:?}"),
+                ),
+                Ok(data) if data.is_object() => not_json(vault_path, &e),
+                _ => not_kv2(vault_path),
+            })
         }
-        Err(e) => return Err(not_json(vault_path, &e)),
     };
     let empty_or_null = |what: &str| {
         Fail::refused_because(
@@ -172,21 +207,22 @@ fn extract(vault_path: &str, field: &str, body: &[u8]) -> Result<SecureVec, Fail
         return Err(empty_or_null("null"));
     }
     let raw = value.as_raw_str();
-    if value.is_str() {
-        let inner = &raw[1..raw.len() - 1];
-        let text = if inner.contains('\\') {
-            let decoded: String = sonic_rs::from_str(raw).map_err(|e| not_json(vault_path, &e))?;
-            // Parser-owned string allocation remains a shared JSON decode-custody follow-up.
-            SecureVec::from(decoded.into_bytes())
-        } else {
-            SecureVec::from(inner.as_bytes())
-        };
-        if text.is_empty() {
-            return Err(empty_or_null("EMPTY"));
-        }
-        return Ok(text);
+    if !value.is_str() {
+        return Ok(take(&compact(raw)));
     }
-    Ok(compact(raw))
+    let inner = &raw[1..raw.len() - 1];
+    if inner.is_empty() {
+        return Err(empty_or_null("EMPTY"));
+    }
+    if !inner.contains('\\') {
+        return Ok(take(inner.as_bytes()));
+    }
+    // An escaped string is decoded into a wiped buffer the size of its JSON text (never longer than that text),
+    // and lent from there: no parser-owned or plain-heap copy of the material is made.
+    let mut decoded = SecureVec::zeroed(raw.len());
+    let text: &str = sonic_rs::from_slice_borrowed(raw.as_bytes(), &mut decoded)
+        .map_err(|e| not_json(vault_path, &e))?;
+    Ok(take(text.as_bytes()))
 }
 
 /// `raw` JSON text without the insignificant whitespace outside its strings: what 1.5.5's value printing wrote
@@ -195,21 +231,35 @@ fn compact(raw: &str) -> SecureVec {
     let mut out = SecureVec::with_capacity(raw.len()).expect("secure JSON output allocation");
     let (mut in_string, mut escaped) = (false, false);
     for &b in raw.as_bytes() {
-        if in_string {
-            out.extend_from_slice(&[b]);
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_string = false;
-            }
+        if !in_string && matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
+            continue;
+        }
+        out.extend_from_slice(&[b]);
+        if escaped {
+            escaped = false;
+        } else if in_string && b == b'\\' {
+            escaped = true;
         } else if b == b'"' {
-            in_string = true;
-            out.extend_from_slice(&[b]);
-        } else if !matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
-            out.extend_from_slice(&[b]);
+            in_string = !in_string;
         }
     }
     out
+}
+
+/// The lease Vault states for a successful read: the top-level `lease_duration` of the response, in seconds,
+/// when it is a positive whole number. Vault writes `0` for a read that carries no lease (a KV v2 version is
+/// not leased) and omits nothing, so `0`, a missing field, a negative, a fraction and a non-number all mean
+/// "no lease stated": the answer then carries no `F_LEASE_S` fact and core applies its own TTL. Read only from
+/// a body `judge` already accepted; the value is skipped in place, never copied.
+pub(crate) fn lease_s(body: &[u8]) -> Option<u64> {
+    // Finding `lease_duration` skips `data` and the secret in it with the same SIMD reader.
+    let _wipe = StackWipe;
+    let stated = sonic_rs::get(body, ["lease_duration"]).ok()?;
+    if !stated.is_number() {
+        return None;
+    }
+    match stated.as_raw_str().parse::<u64>() {
+        Ok(0) | Err(_) => None,
+        Ok(seconds) => Some(seconds),
+    }
 }
