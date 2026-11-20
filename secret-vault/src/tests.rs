@@ -11,12 +11,12 @@ use busbar_plugin_abi::fail::{
     refused::{R_DENIED, R_INVALID, R_NOT_FOUND},
     Fail,
 };
-use busbar_plugin_abi::records::core_cfg;
+use busbar_plugin_abi::records::{core_cfg, tag, Reply, Writer as _};
 use busbar_plugin_abi::types::Status;
 
-use crate::judge::{judge, MAX_RESPONSE_BYTES};
+use crate::judge::{judge, lease_s, MAX_RESPONSE_BYTES};
 use crate::migrate::{self, TokenSource};
-use crate::reference::{self, addr_is_a_server_url, base, request_url};
+use crate::reference::{self, api, base, is_a_server_url, request_url};
 
 const URL: &str = "https://vault.example:8200/v1/kv/data/openai";
 
@@ -38,8 +38,8 @@ fn ok(status: u16, body: &str) -> Result<Vec<u8>, Fail> {
         status,
         None,
         body.as_bytes(),
+        <[u8]>::to_vec,
     )
-    .map(|v| v.to_vec())
 }
 
 fn kv2(data: &str) -> String {
@@ -47,11 +47,42 @@ fn kv2(data: &str) -> String {
 }
 
 #[test]
-fn extracted_material_uses_the_shared_secure_owner() {
-    let body = kv2(r#"{"api_key":"shared-custody"}"#);
-    let value: busbar_plugin_abi::secure::SecureVec =
-        judge("kv/data/openai", "api_key", URL, 200, None, body.as_bytes()).unwrap();
-    assert_eq!(value.as_slice(), b"shared-custody");
+fn a_plain_string_is_lent_out_of_the_body_and_never_copied() {
+    // Whether the material `judge` lends lies inside the reply's own body.
+    let lent = |data: &str| {
+        let body = kv2(data);
+        let body = body.as_bytes();
+        judge("kv/data/openai", "api_key", URL, 200, None, body, |v| {
+            body.as_ptr_range().contains(&v.as_ptr())
+        })
+        .unwrap()
+    };
+    assert!(lent(r#"{"api_key":"shared-custody"}"#));
+    // An escaped string is decoded and a non-string is compacted: each in its own wiped buffer.
+    assert!(!lent(r#"{"api_key":"line\n"}"#));
+    assert!(!lent(r#"{"api_key": [1, 2]}"#));
+}
+
+// ---- the request ----
+
+#[test]
+fn the_reference_is_the_body_of_the_requests_config_record() {
+    const REFERENCE: &[u8] = br##"{"path":"kv/data/openai#api_key"}"##;
+    let mut request = Reply::new();
+    request.put(tag::CONFIG, REFERENCE).unwrap();
+    assert_eq!(crate::settings(request.as_bytes()), REFERENCE);
+    let (p, f) = reference::parse(crate::settings(request.as_bytes())).unwrap();
+    assert_eq!((p.as_str(), f.as_str()), ("kv/data/openai", "api_key"));
+    // No CONFIG record first is no settings at all, which is refused.
+    let mut other = Reply::new();
+    other.put(tag::TEXT, REFERENCE).unwrap();
+    for request in [other.as_bytes(), REFERENCE, b""] {
+        assert!(crate::settings(request).is_empty());
+        refused(
+            &reference::parse(crate::settings(request)).unwrap_err(),
+            R_INVALID,
+        );
+    }
 }
 
 // ---- the reference ----
@@ -106,7 +137,7 @@ fn the_refusal_for_a_missing_field_names_what_is_missing() {
 
 #[test]
 fn the_url_is_normalised_as_the_url_crate_parsed_it() {
-    let b = base("https://vault.example:8200/");
+    let b = api(&base("https://vault.example:8200/"));
     for (path, want) in [
         (
             "kv/data/openai",
@@ -142,11 +173,92 @@ fn the_url_is_normalised_as_the_url_crate_parsed_it() {
     }
 }
 
+/// The request URL of `path` under `addr`.
+fn url_of(addr: &str, path: &str) -> Result<String, Fail> {
+    request_url(&api(&base(addr)), path)
+}
+
+/// The request URL as it was built before the prefix was kept normalised: `{base}/v1/{path}` parsed whole.
+fn url_parsed_whole(addr: &str, path: &str) -> Option<String> {
+    let raw = format!("{}/v1/{}", base(addr), path.trim_start_matches('/'));
+    let mut parsed = url::Url::parse(&raw).ok()?;
+    parsed.set_fragment(None);
+    Some(parsed.into())
+}
+
+#[test]
+fn the_request_url_is_the_one_the_whole_parse_gave() {
+    // Every read that stays under `{addr}/v1/` goes to the URL it always went to, byte for byte.
+    let addrs = [
+        "https://vault.example:8200",
+        "https://vault.example:8200/",
+        "https://VAULT.Example:443",
+        "http://vault.example:80/",
+        "http://127.0.0.1:8200",
+        "https://[::1]:8200",
+        "https://user:hunter2@vault.example:8200",
+        "https://gw.example/vault",
+        "https://gw.example/a/../vault//",
+        "https://gw.example/va ult",
+        "https://xn--bcher-kva.example",
+    ];
+    let paths = [
+        "kv/data/openai",
+        "/kv/data/openai",
+        "//kv/data/openai",
+        "kv\\data\\openai",
+        "kv/./data/x/../openai",
+        "kv/data/openai#frag",
+        "kv/data/o?version=2",
+        "kv/data/o?version=2#frag",
+        "kv/data/a b",
+        "kv/da\tta/\nopenai",
+        "kv/data/%7Bx%7D/é",
+        "kv/data/a..b/.hidden",
+        "../v1/kv/data/y",
+        "",
+        "?list=true",
+    ];
+    for addr in addrs {
+        for path in paths {
+            let whole = url_parsed_whole(addr, path).expect(addr);
+            assert_eq!(url_of(addr, path).unwrap(), whole, "{addr} {path:?}");
+        }
+    }
+}
+
+#[test]
+fn a_reference_that_leaves_the_vault_api_is_refused_before_any_request() {
+    // The token rides every request, so a path that climbs out of `{addr}/v1/` would hand it to whatever else
+    // answers on that host (another service behind the same gateway).
+    for (addr, path) in [
+        ("https://vault.example:8200", ".."),
+        ("https://vault.example:8200", "../sys/health"),
+        ("https://vault.example:8200", "kv/../../sys/health"),
+        ("https://vault.example:8200", "..\\sys\\health"),
+        ("https://vault.example:8200", "%2e%2e/sys/health"),
+        ("https://vault.example:8200", "kv/data/x/../../../.."),
+        ("https://gw.example/vault", "../../other-service/token-sink"),
+        ("https://gw.example/vault", "../v2/kv/data/x"),
+    ] {
+        let err = url_of(addr, path).expect_err(path);
+        refused(&err, R_INVALID);
+        assert!(err.text().contains("/v1/"), "{}", err.text());
+    }
+    // A path that pops segments inside the API, or leaves and comes back, is still the read it names.
+    for (path, want) in [
+        ("kv/data/x/../y", "https://gw.example/vault/v1/kv/data/y"),
+        ("../v1/kv/data/y", "https://gw.example/vault/v1/kv/data/y"),
+        ("kv/data/a..b", "https://gw.example/vault/v1/kv/data/a..b"),
+    ] {
+        assert_eq!(url_of("https://gw.example/vault", path).unwrap(), want);
+    }
+}
+
 #[test]
 fn an_addr_path_prefix_is_kept() {
-    let b = base("https://gw.example/vault");
     assert_eq!(
-        request_url(&b, "kv/data/x").unwrap(),
+        url_of("https://gw.example/vault", "kv/data/x").unwrap(),
         "https://gw.example/vault/v1/kv/data/x"
     );
 }
@@ -155,7 +267,11 @@ fn an_addr_path_prefix_is_kept() {
 fn addr_userinfo_never_reaches_a_url_or_a_text() {
     let b = base("https://user:hunter2@vault.example:8200");
     assert_eq!(b, "https://vault.example:8200");
-    assert!(!request_url(&b, "kv/data/x").unwrap().contains("hunter2"));
+    assert!(!request_url(&api(&b), "kv/data/x")
+        .unwrap()
+        .contains("hunter2"));
+    let escape = request_url(&api(&b), "../x").unwrap_err();
+    assert!(!escape.text().contains("hunter2"), "{}", escape.text());
     let err = migrate::read(br#"{"addr":"https://user:hunter2@:8200?x","token":{"$secret":1}}"#)
         .err()
         .unwrap();
@@ -170,7 +286,7 @@ fn only_a_server_url_is_an_addr() {
         "https://u:p@vault.internal",
         "https://gw.example/vault",
     ] {
-        assert!(addr_is_a_server_url(good), "{good}");
+        assert!(is_a_server_url(&base(good)), "{good}");
     }
     for bad in [
         "",
@@ -181,7 +297,7 @@ fn only_a_server_url_is_an_addr() {
         "https://vault.internal#frag",
         "/v1/secret",
     ] {
-        assert!(!addr_is_a_server_url(bad), "{bad:?}");
+        assert!(!is_a_server_url(&base(bad)), "{bad:?}");
     }
 }
 
@@ -245,12 +361,12 @@ fn each_status_class_has_its_code_and_states_only_the_backends_facts() {
     refused(&ok(403, "").unwrap_err(), R_DENIED);
     refused(&ok(401, "").unwrap_err(), R_DENIED);
 
-    let busy = judge("p", "f", URL, 429, Some(7), b"").unwrap_err();
+    let busy = judge("p", "f", URL, 429, Some(7), b"", |_| ()).unwrap_err();
     failed(&busy, F_BUSY);
     let facts: Vec<_> = busy.facts().collect();
     assert!(facts.contains(&(FACT_BACKEND_STATUS, 429)), "{facts:?}");
     assert!(facts.contains(&(FACT_RETRY_AFTER_S, 7)), "{facts:?}");
-    let no_hint = judge("p", "f", URL, 429, None, b"").unwrap_err();
+    let no_hint = judge("p", "f", URL, 429, None, b"", |_| ()).unwrap_err();
     assert!(no_hint.facts().all(|(k, _)| k != FACT_RETRY_AFTER_S));
 
     for status in [500u16, 502, 503, 599] {
@@ -330,7 +446,7 @@ const CURRENT: &str = r#"{"addr":"https://vault.example:8200","token":{"$secret"
 fn a_current_bag_answers_nothing_to_write() {
     let read = migrate::read(CURRENT.as_bytes()).unwrap();
     assert!(read.settled.is_none());
-    assert_eq!(read.addr, "https://vault.example:8200");
+    assert_eq!(read.base, "https://vault.example:8200");
     assert!(matches!(read.token, TokenSource::Handle(h) if h.0 == 1));
     assert_eq!(read.trust, busbar_plugin_abi::need::TrustHandle::NONE);
     for with_ca in [
@@ -536,4 +652,51 @@ fn a_parse_error_never_quotes_the_body_the_bag_or_the_reference() {
     let e = reference::parse(format!(r#"{{"path":"{CANARY}","field":"{CANARY}" oops"#).as_bytes())
         .unwrap_err();
     assert!(!e.text().contains(CANARY), "{}", e.text());
+}
+
+// ---- the lease fact (secret 3.0: F_LEASE_S is set by this image) ----
+
+#[test]
+fn a_positive_lease_duration_is_the_lease_in_seconds() {
+    let body = r#"{"request_id":"r","lease_id":"database/creds/app/abc","renewable":true,"lease_duration":3600,"data":{"data":{"api_key":"sk-live"}}}"#;
+    assert_eq!(lease_s(body.as_bytes()), Some(3600));
+    // The material of the same body is unchanged by the lease read.
+    assert_eq!(ok(200, body).unwrap(), b"sk-live");
+}
+
+#[test]
+fn a_kv2_read_states_no_lease() {
+    // Vault writes `lease_duration: 0` on a KV v2 version: not leased, so no fact and core's own TTL applies.
+    let body = r#"{"lease_id":"","renewable":false,"lease_duration":0,"data":{"data":{"api_key":"sk-live"}}}"#;
+    assert_eq!(lease_s(body.as_bytes()), None);
+    assert_eq!(lease_s(kv2(r#"{"api_key":"sk-live"}"#).as_bytes()), None);
+}
+
+#[test]
+fn a_lease_that_is_not_a_positive_whole_number_is_no_lease() {
+    for stated in [
+        "-1",
+        "1.5",
+        "1e3",
+        "\"3600\"",
+        "null",
+        "true",
+        "[3600]",
+        "{\"s\":3600}",
+        "18446744073709551616",
+    ] {
+        let body = format!(r#"{{"lease_duration":{stated},"data":{{"data":{{"k":"v"}}}}}}"#);
+        assert_eq!(lease_s(body.as_bytes()), None, "{stated}");
+    }
+    // The largest whole number of seconds a FACT can carry is carried as written.
+    let body = r#"{"lease_duration":18446744073709551615,"data":{"data":{"k":"v"}}}"#;
+    assert_eq!(lease_s(body.as_bytes()), Some(u64::MAX));
+}
+
+#[test]
+fn a_nested_lease_duration_is_not_the_reads_lease() {
+    // Only the response's own top-level field is the lease; a secret that happens to hold a key of that name
+    // states nothing about custody.
+    let body = r#"{"data":{"lease_duration":60,"data":{"lease_duration":"120","k":"v"}}}"#;
+    assert_eq!(lease_s(body.as_bytes()), None);
 }

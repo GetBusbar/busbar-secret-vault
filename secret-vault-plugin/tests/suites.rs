@@ -125,11 +125,40 @@ fn a_bag_that_could_never_serve_is_refused_config() {
 }
 
 #[test]
-fn native_resolve_preserves_escaped_and_structured_values_in_shared_custody() {
-    use busbar_plugin_abi::secure::SecureVec;
+fn a_reference_that_leaves_the_vault_api_is_refused_and_makes_no_request() {
     use busbar_plugin_test::suites::harness::Harness;
     use busbar_plugin_test::CallCx;
     use std::time::{Duration, Instant};
+
+    let mut needs = FakeNeeds::new();
+    needs.secret("/token", b"s.live-token");
+    let harness = Harness::admit(&PLUGIN, needs).expect("native secret admission");
+    let port = harness
+        .open_secret("vault-escape", &operator(""))
+        .expect("native open");
+    let answer = harness.block_on(port.resolve(
+        CallCx {
+            deadline: Instant::now() + Duration::from_secs(10),
+            request_id: 1,
+            mono_ns: 0,
+            stack: Default::default(),
+        },
+        br##"{"path":"../../other-service/token-sink#api_key"}"##,
+    ));
+    assert!(answer.is_err(), "a path outside {{addr}}/v1/ resolved");
+    assert_eq!(
+        harness.seen().len(),
+        0,
+        "a request left for a URL outside the Vault API"
+    );
+}
+
+#[test]
+fn native_resolve_preserves_escaped_and_structured_values_in_shared_custody() {
+    use busbar_plugin_abi::secure::SecureVec;
+    use busbar_plugin_test::suites::harness::Harness;
+    use busbar_plugin_test::{call_cx, CallCx};
+    use std::time::Duration;
 
     let cases: &[(&[u8], &[u8])] = &[
         (
@@ -163,9 +192,8 @@ fn native_resolve_preserves_escaped_and_structured_values_in_shared_custody() {
         let answer = harness
             .block_on(port.resolve(
                 CallCx {
-                    deadline: Instant::now() + Duration::from_secs(10),
                     request_id: id as u64,
-                    stack: Default::default(),
+                    ..call_cx(Duration::from_secs(10))
                 },
                 br##"{"path":"kv/data/openai#api_key"}"##,
             ))

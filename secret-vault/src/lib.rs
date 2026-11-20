@@ -17,9 +17,9 @@
 //! ```
 //!
 //! `path` is the FULL v1 API path including the KV v2 `data/` segment the engine requires (e.g.
-//! `kv/data/openai` for a `kv/` mount holding a secret at `openai`); this crate never prepends a mount or a
-//! `data/` segment. A reference names the field with a `#field` suffix on `path` or a `field` key (see
-//! [`reference`]).
+//! `kv/data/app` for a `kv/` mount holding a secret at `app`); this crate never prepends a mount or a
+//! `data/` segment, and a path that climbs out of `{addr}/v1/` is refused. A reference names the field with a
+//! `#field` suffix on `path` or a `field` key (see [`reference`]).
 //!
 //! ## What core does instead (IF §12)
 //!
@@ -42,6 +42,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(test)]
+mod borrowed_json_tests;
 mod judge;
 mod migrate;
 mod reference;
@@ -56,8 +58,7 @@ use busbar_plugin_abi::fail::{
 use busbar_plugin_abi::need::need::{self as step, Fetch, NeedErr};
 use busbar_plugin_abi::need::{egress, ChainBytes, TrustHandle};
 use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{settled as answer, Full, Out, Reply, Writer as _};
-use busbar_plugin_abi::secure::SecureVec;
+use busbar_plugin_abi::records::{tag, Full, Out, Records, Reply, Writer as _};
 use busbar_plugin_abi::{secret, Secret};
 
 use migrate::{Settled, TokenSource, CA_POINTER, TOKEN_POINTER};
@@ -73,22 +74,13 @@ const REFERENCE_SCHEMA: &str = include_str!("reference.schema.json");
 /// The header of the request that carries the token.
 const TOKEN_HEADER: &str = "X-Vault-Token";
 
-/// One instance: where Vault is, how to get the token, which CA to add, and what `open` converted.
+/// One instance: where Vault's API is, how to get the token, which CA to add, and what `open` converted.
 pub struct Vault {
-    base: String,
+    /// `{addr}/v1/`, the prefix of every request URL ([`reference::api`]).
+    api: String,
     token: TokenSource,
     trust: TrustHandle,
     settled: Option<Settled>,
-}
-
-impl std::fmt::Debug for Vault {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Vault")
-            .field("addr", &self.base)
-            .field("token", &"<redacted>")
-            .field("ca_cert_pem", &(self.trust != TrustHandle::NONE))
-            .finish()
-    }
 }
 
 impl Open for Vault {
@@ -100,7 +92,7 @@ impl Open for Vault {
             .with(migrate::read)
             .map_err(|text| Fail::refused_because(R_CONFIG, text))?;
         Ok(Vault {
-            base: reference::base(&read.addr),
+            api: reference::api(&read.base),
             token: read.token,
             trust: read.trust,
             settled: read.settled,
@@ -108,14 +100,7 @@ impl Open for Vault {
     }
 
     fn settled(&self, w: &mut Out<'_>) -> Result<(), Full> {
-        let Some(settled) = &self.settled else {
-            return Ok(());
-        };
-        answer::config(w, &settled.config)?;
-        for (section, value) in &settled.core_cfg {
-            answer::core_cfg(w, *section, "", value)?;
-        }
-        Ok(())
+        self.settled.as_ref().map_or(Ok(()), |s| s.write(w))
     }
 
     fn check(
@@ -123,8 +108,9 @@ impl Open for Vault {
         config: &[u8],
         ends: &mut Endpoints<'_>,
     ) -> Result<(), Fail> {
-        let read = migrate::read(config).map_err(|text| Fail::refused_because(R_CONFIG, text))?;
-        let mut url = reference::base(&read.addr);
+        let mut url = migrate::read(config)
+            .map_err(|text| Fail::refused_because(R_CONFIG, text))?
+            .base;
         url.push_str("/v1/");
         ends.fetch(&url, egress::OPERATOR_INFRASTRUCTURE);
         Ok(())
@@ -144,83 +130,111 @@ impl Secret for Vault {
         _h: &'static busbar_plugin_abi::host::Host,
         request: ChainBytes,
     ) -> Result<Reply, Fail> {
-        let (vault_path, field) = request.with(reference::parse)?;
-        let url = reference::request_url(&self.base, &vault_path)?;
-        let token = self.token_bytes(&url).await?;
-        let headers: [(&str, &[u8]); 1] = [(TOKEN_HEADER, token.as_slice())];
-        let call = Fetch {
+        let (vault_path, field) = request.with(|request| reference::parse(settings(request)))?;
+        let url = reference::request_url(&self.api, &vault_path)?;
+        // The token for this one request: custody's, by handle, or the 1.x literal of the converting boot, lent.
+        let held;
+        let token: &[u8] = match &self.token {
+            TokenSource::Handle(handle) => {
+                held = step::secret(*handle)
+                    .await
+                    .map_err(|e| transport_fail(&url, e))?;
+                &held
+            }
+            TokenSource::Literal(text) => text,
+        };
+        sendable(token)?;
+        let fetched = step::fetch(&Fetch {
             method: "GET",
             url: &url,
-            headers: &headers,
+            headers: &[(TOKEN_HEADER, token)],
             body: &[],
             max_body: judge::MAX_RESPONSE_BYTES as u64 + 1,
             trust: self.trust,
             cert: None,
             egress: egress::OPERATOR_INFRASTRUCTURE,
+        })
+        .await
+        .map_err(|e| transport_fail(&url, e))?;
+        let retry_after = if fetched.status == 429 {
+            fetched
+                .headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))
+                .and_then(|(_, value)| std::str::from_utf8(value).ok()?.trim().parse::<u64>().ok())
+        } else {
+            None
         };
-        let fetched = step::fetch(&call)
-            .await
-            .map_err(|e| transport_fail(&url, e))?;
-        let body = fetched.body;
-        let retry_after = fetched
-            .headers
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))
-            .and_then(|(_, value)| std::str::from_utf8(value).ok()?.trim().parse::<u64>().ok());
-        let value = judge::judge(
+        // The one VALUE record, written straight from where the material lies; the Reply is sized up front (an 8
+        // byte head, the body padded to a multiple of 8), so it never grows and leaves no copy behind.
+        let reply = judge::judge(
             &vault_path,
             &field,
             &url,
             fetched.status,
             retry_after,
-            &body,
-        )?;
-        let mut reply = Reply::with_capacity(value.len() + 16);
-        reply.put(secret::tag::VALUE, &value)?;
+            &fetched.body,
+            |value| -> Result<Reply, Fail> {
+                // VALUE, then the backend's one fact: the lease Vault stated for this read (secret 3.0, E.6). One
+                // FACT record is 24 bytes with its header; core alone turns the lease into a cache TTL.
+                let lease = judge::lease_s(&fetched.body);
+                let mut reply =
+                    Reply::with_capacity(value.len() + 16 + if lease.is_some() { 24 } else { 0 });
+                reply.put(secret::tag::VALUE, value)?;
+                if let Some(seconds) = lease {
+                    reply.put_fact(secret::F_LEASE_S, seconds)?;
+                }
+                Ok(reply)
+            },
+        )??;
         Ok(reply)
     }
 }
 
-impl Vault {
-    /// The token's bytes for one request: custody's, by handle, or the 1.x literal of the converting boot. It
-    /// must be non-empty and free of control characters (every C0 control but TAB, and DEL: RFC 9110 field
-    /// values cannot carry them, so no `X-Vault-Token` header could).
-    async fn token_bytes(&self, url: &str) -> Result<SecureVec, Fail> {
-        let token = match &self.token {
-            TokenSource::Handle(handle) => step::secret(*handle)
-                .await
-                .map_err(|e| transport_fail(url, e))?,
-            TokenSource::Literal(text) => text.clone(),
-        };
-        if token.is_empty() {
-            return Err(Fail::refused_because(
-                R_CONFIG,
-                "invalid hashicorp-vault plugin config: `token` resolved to no secret material",
-            ));
-        }
-        if token.iter().any(|&b| (b < 0x20 && b != b'\t') || b == 0x7F) {
-            return Err(Fail::refused_because(
-                R_CONFIG,
-                "invalid hashicorp-vault plugin config: `token` resolved to material with a control character \
-                 (such as CR, LF or NUL), which cannot be sent as the X-Vault-Token header",
-            ));
-        }
-        Ok(token)
+/// The reference's `settings` object inside a resolve request: the request is one CONFIG record whose body is
+/// the object (IF §8.2, the loader's `encode_reference`), not the bare object. No leading CONFIG record is no
+/// settings at all, which [`reference::parse`] refuses (fail-closed).
+fn settings(request: &[u8]) -> &[u8] {
+    Records::new(request)
+        .next()
+        .and_then(Result::ok)
+        .filter(|rec| rec.tag == tag::CONFIG)
+        .map_or(&b""[..], |rec| rec.body)
+}
+
+/// Whether `token` can be sent as the `X-Vault-Token` header: non-empty and free of control characters (every
+/// C0 control but TAB, and DEL: RFC 9110 field values cannot carry them).
+fn sendable(token: &[u8]) -> Result<(), Fail> {
+    if token.is_empty() {
+        return Err(Fail::refused_because(
+            R_CONFIG,
+            "invalid hashicorp-vault plugin config: `token` resolved to no secret material",
+        ));
     }
+    if token.iter().any(|&b| (b < 0x20 && b != b'\t') || b == 0x7F) {
+        return Err(Fail::refused_because(
+            R_CONFIG,
+            "invalid hashicorp-vault plugin config: `token` resolved to material with a control character \
+             (such as CR, LF or NUL), which cannot be sent as the X-Vault-Token header",
+        ));
+    }
+    Ok(())
 }
 
 /// A Need that did not answer: names the configured request URL, never the host's reason beyond its class.
 fn transport_fail(url: &str, error: NeedErr) -> Fail {
-    let text = format!("request to Vault ({url}) failed");
-    match error {
+    let (code, why) = match error {
         NeedErr::Denied => {
-            Fail::refused_because(R_DENIED, format!("{text}: core refused the step"))
+            return Fail::refused_because(
+                R_DENIED,
+                format!("request to Vault ({url}) failed: core refused the step"),
+            )
         }
-        NeedErr::Timeout => Fail::failed_because(F_TIMEOUT, format!("{text}: the step timed out")),
-        NeedErr::Unavailable | NeedErr::Closed | NeedErr::Tls => Fail::failed_because(
-            F_UNAVAILABLE,
-            format!("{text}: Vault is unreachable or its TLS failed"),
-        ),
-        other => Fail::from(other),
-    }
+        NeedErr::Timeout => (F_TIMEOUT, "the step timed out"),
+        NeedErr::Unavailable | NeedErr::Closed | NeedErr::Tls => {
+            (F_UNAVAILABLE, "Vault is unreachable or its TLS failed")
+        }
+        other => return Fail::from(other),
+    };
+    Fail::failed_because(code, format!("request to Vault ({url}) failed: {why}"))
 }
