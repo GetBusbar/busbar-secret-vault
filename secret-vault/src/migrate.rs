@@ -20,11 +20,10 @@
 use std::fmt;
 
 use busbar_plugin_abi::need::{SecretHandle, TrustHandle};
-use busbar_plugin_abi::records::core_cfg;
+use busbar_plugin_abi::records::{core_cfg, settled as answer, Full, Out};
 use busbar_plugin_abi::secure::SecureVec;
 use serde::de::{self, MapAccess, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
-use zeroize::Zeroize;
 
 /// The JSON Pointer of the token slot: this plugin's one D_SECRET_PATH.
 pub(crate) const TOKEN_POINTER: &str = "/token";
@@ -40,15 +39,15 @@ const MAX_SECRET_HANDLE: u32 = 65_535;
 /// number from sonic-rs (`arbitrary_precision`) is a one-entry map that no longer reads as the handle's `u32`.
 #[derive(Serialize)]
 #[serde(untagged)]
-enum Token {
+enum Token<'a> {
     Handle {
         #[serde(rename = "$secret")]
         secret: u32,
     },
-    Literal(String),
+    Literal(&'a str),
 }
 
-impl<'de> Deserialize<'de> for Token {
+impl<'de: 'a, 'a> Deserialize<'de> for Token<'a> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         deserializer.deserialize_any(TokenVisitor)
     }
@@ -60,26 +59,20 @@ impl<'de> Deserialize<'de> for Token {
 struct TokenVisitor;
 
 impl<'de> Visitor<'de> for TokenVisitor {
-    type Value = Token;
+    type Value = Token<'de>;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("a `{\"$secret\": n}` handle or a token string")
     }
 
-    fn visit_str<E: de::Error>(self, v: &str) -> Result<Token, E> {
-        Ok(Token::Literal(v.to_owned()))
-    }
-
-    fn visit_string<E: de::Error>(self, v: String) -> Result<Token, E> {
+    fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
         Ok(Token::Literal(v))
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Token, A::Error> {
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
         let mut secret = None;
-        while let Some(mut key) = map.next_key::<String>()? {
-            let known = key == "$secret";
-            key.zeroize();
-            if !known {
+        while let Some(key) = map.next_key::<&str>()? {
+            if key != "$secret" {
                 return Err(de::Error::custom(
                     "a `token` handle has the one key `$secret`",
                 ));
@@ -112,28 +105,28 @@ struct Trust {
 /// Every key this plugin's bag has had, current and older.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Bag {
-    addr: String,
-    token: Token,
+struct Bag<'a> {
+    addr: &'a str,
+    #[serde(borrow)]
+    token: Token<'a>,
     #[serde(default)]
     ca_cert_pem: Option<Trust>,
-    #[serde(default)]
+    /// 1.5.5's request timeout, in whole seconds. Absent is "not set"; a key that is written must hold a whole
+    /// number: `null` is no number and is refused, never read as absent.
+    #[serde(default, deserialize_with = "stated_seconds")]
     timeout_secs: Option<u64>,
 }
 
-impl Drop for Bag {
-    fn drop(&mut self) {
-        if let Token::Literal(s) = &mut self.token {
-            s.zeroize();
-        }
-    }
+/// A `timeout_secs` that is written is a whole number of seconds (serde's own `Option` reads `null` as absent).
+fn stated_seconds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    u64::deserialize(deserializer).map(Some)
 }
 
 /// The canonical bag: the current keys only, borrowed from the bag it was read from.
 #[derive(Serialize)]
 struct Canonical<'a> {
     addr: &'a str,
-    token: &'a Token,
+    token: &'a Token<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ca_cert_pem: Option<&'a Trust>,
 }
@@ -153,9 +146,19 @@ pub(crate) struct Settled {
     pub core_cfg: Vec<(u32, Vec<u8>)>,
 }
 
+impl Settled {
+    pub(crate) fn write(&self, w: &mut Out<'_>) -> Result<(), Full> {
+        answer::config(w, &self.config)?;
+        self.core_cfg
+            .iter()
+            .try_for_each(|(section, value)| answer::core_cfg(w, *section, "", value))
+    }
+}
+
 /// The bag in the form the instance runs on.
 pub(crate) struct Read {
-    pub addr: String,
+    /// `addr` without its trailing slashes and userinfo ([`crate::reference::base`]).
+    pub base: String,
     pub token: TokenSource,
     pub trust: TrustHandle,
     pub settled: Option<Settled>,
@@ -176,9 +179,12 @@ pub(crate) fn read(config: &[u8]) -> Result<Read, String> {
             "hashicorp-vault plugin requires config (addr, token); none provided".to_owned(),
         );
     }
-    let crate::reference::Object(bag): crate::reference::Object<Bag> =
-        sonic_rs::from_slice(config).map_err(|e| refuse(&crate::reference::plain(&e)))?;
-    if !crate::reference::addr_is_a_server_url(&bag.addr) {
+    let mut decoded = SecureVec::zeroed(config.len());
+    let crate::reference::Object(bag): crate::reference::Object<Bag<'_>> =
+        sonic_rs::from_slice_borrowed(config, &mut decoded)
+            .map_err(|e| refuse(&crate::reference::plain(&e)))?;
+    let base = crate::reference::base(bag.addr);
+    if !crate::reference::is_a_server_url(&base) {
         return Err(refuse(
             "`addr` must be an http:// or https:// URL naming the Vault server (e.g. https://vault.internal:8200), \
              with no query or fragment",
@@ -192,7 +198,7 @@ pub(crate) fn read(config: &[u8]) -> Result<Read, String> {
     }
     let settled = settled(&bag)?;
     Ok(Read {
-        addr: bag.addr.clone(),
+        base,
         token: match &bag.token {
             Token::Handle { secret } => TokenSource::Handle(SecretHandle(*secret)),
             Token::Literal(s) => TokenSource::Literal(SecureVec::from(s.as_bytes())),
@@ -206,21 +212,21 @@ pub(crate) fn read(config: &[u8]) -> Result<Read, String> {
 }
 
 /// The canonical bag and core fragments of an older bag; `None` for a current one.
-fn settled(bag: &Bag) -> Result<Option<Settled>, String> {
+fn settled(bag: &Bag<'_>) -> Result<Option<Settled>, String> {
     let literal = matches!(bag.token, Token::Literal(_));
     if bag.timeout_secs.is_none() && !literal {
         return Ok(None);
     }
     let canonical = Canonical {
-        addr: &bag.addr,
+        addr: bag.addr,
         token: &bag.token,
         ca_cert_pem: bag.ca_cert_pem.as_ref(),
     };
-    // Sonic's current writer requires WriteExt, not io::Write. Keep this final-allocation
-    // adoption until the shared unbuffered JSON writer supplies secure first-byte output.
-    let config = SecureVec::from(
-        sonic_rs::to_vec(&canonical).map_err(|e| refuse(&crate::reference::plain(&e)))?,
-    );
+    // The serializer writes borrowed fields directly into the final guarded owner.
+    // A failed write drops the incomplete guarded output before returning its static diagnostic.
+    let mut config = SecureVec::new();
+    sonic_rs::to_writer_io(&mut config, &canonical)
+        .map_err(|_| refuse("could not serialize the canonical settings"))?;
     let mut core = Vec::new();
     if let Some(secs) = bag.timeout_secs {
         let ms = secs.saturating_mul(1000).min(MAX_TIMEOUT_MS);

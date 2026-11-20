@@ -24,13 +24,15 @@ sonic-rs = { workspace = true }
 http = { workspace = true }
 # The request URL is built and normalised as 1.5.5's `url` crate did.
 url = { workspace = true }
-# Every secret copy the plugin holds is wiped when released (the token, the response body, the value).
-zeroize = { workspace = true }
 
 [dev-dependencies]
+busbar-plugin-test = { workspace = true }
 # The settings schema is checked against the shapes the plugin accepts (dev-only, never in the closure).
 jsonschema = { workspace = true }
 serde_json = { workspace = true }
+
+[target.'cfg(not(target_env = "msvc"))'.dev-dependencies]
+tikv-jemallocator = { workspace = true }
 
 [lints]
 workspace = true

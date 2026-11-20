@@ -91,13 +91,13 @@ schema errors identify the expected setting or type.
 ### Per-reference settings (`{ module: vault, settings: {...} }`)
 
 A Vault KV v2 entry commonly holds multiple key/value pairs (e.g.
-`kv/data/openai` might hold both `api_key` and `org_id`), so a reference
+`kv/data/app` might hold both `password` and `username`), so a reference
 must name which field to extract, in one of two equivalent forms:
 
 | Form | Example |
 |---|---|
-| `#field` suffix on `path` | `{ "path": "kv/data/openai#api_key" }` |
-| separate `field` key | `{ "path": "kv/data/openai", "field": "api_key" }` |
+| `#field` suffix on `path` | `{ "path": "kv/data/app#password" }` |
+| separate `field` key | `{ "path": "kv/data/app", "field": "password" }` |
 
 If both are given, the explicit `field` key wins. `path` is used
 after `{addr}/v1/` — this plugin never prepends a mount or a `data/`
@@ -185,15 +185,15 @@ secrets:
       addr: "https://vault.internal:8200"
       token: { env: VAULT_TOKEN }
 
-providers:
-  openai:
-    api_key: { module: vault, settings: { path: "kv/data/openai#api_key" } }
+<section>:
+  <entry>:
+    password: { module: vault, settings: { path: "kv/data/app#password" } }
 ```
 
 `secrets.<alias>` is keyed by the module's alias (`vault`, matching the
 signed manifest's `alias` field) and carries the module's own open-time
 `settings` — the Vault address and auth, resolved once when the plugin is
-opened. A field reference like `providers.openai.api_key` then names
+opened. A field reference like `<section>.<entry>.password` then names
 `{ module: vault, settings: { path } }`, where `path` is the full Vault
 v1 API path INCLUDING the KV v2 `data/` segment (exactly what `vault kv
 get`/the Vault UI show), with the field to extract named either as a
