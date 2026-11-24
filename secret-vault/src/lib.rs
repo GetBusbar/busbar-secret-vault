@@ -109,11 +109,12 @@ impl Open for Vault {
         config: &[u8],
         ends: &mut Endpoints<'_>,
     ) -> Result<(), Fail> {
-        let mut url = migrate::read(config)
+        // The endpoint is the prefix every read is built on ([`reference::api`]), as the url crate writes it, so the
+        // host core judges is the host a read goes to (`http://2852039166` is read as `http://169.254.169.254`).
+        let base = migrate::read(config)
             .map_err(|text| Fail::refused_because(R_CONFIG, text))?
             .base;
-        url.push_str(reference::API_ROOT);
-        ends.fetch(&url, egress::OPERATOR_INFRASTRUCTURE);
+        ends.fetch(&reference::api(&base), egress::OPERATOR_INFRASTRUCTURE);
         Ok(())
     }
 
@@ -138,9 +139,7 @@ impl Secret for Vault {
         let held;
         let token: &[u8] = match &self.token {
             TokenSource::Handle(handle) => {
-                held = step::secret(*handle)
-                    .await
-                    .map_err(|e| transport_fail(&url, e))?;
+                held = step::secret(*handle).await.map_err(token_fail)?;
                 &held
             }
             TokenSource::Literal(text) => text,
@@ -220,6 +219,25 @@ fn sendable(token: &[u8]) -> Result<(), Fail> {
         ));
     }
     Ok(())
+}
+
+/// The SECRET Need for the token did not answer: Vault was never asked, so the text names the token, not Vault,
+/// and a token custody cannot find is the instance's config, not a missing secret at the reference's path.
+fn token_fail(error: NeedErr) -> Fail {
+    const WHY: &str = "the Vault token (`token`) could not be resolved";
+    match error {
+        NeedErr::Absent => Fail::refused_because(
+            R_CONFIG,
+            format!("{WHY}: its secret reference names no secret"),
+        ),
+        NeedErr::Denied => Fail::refused_because(R_DENIED, format!("{WHY}: core refused the step")),
+        NeedErr::Timeout => Fail::failed_because(F_TIMEOUT, format!("{WHY}: the step timed out")),
+        NeedErr::Unavailable | NeedErr::Closed | NeedErr::Tls => Fail::failed_because(
+            F_UNAVAILABLE,
+            format!("{WHY}: its secret source is unavailable"),
+        ),
+        other => Fail::from(other),
+    }
 }
 
 /// A Need that did not answer: names the configured request URL, never the host's reason beyond its class.

@@ -229,7 +229,7 @@ fn a_stated_lease_and_a_retry_after_hint_reach_the_answer() {
             &[],
             br#"{"lease_duration":3600,"data":{"data":{"api_key":"sk-live"}}}"#,
         )
-        .fetch("GET", URL, 429, &[("retry-after", &b" 7 "[..])], b"");
+        .fetch("GET", URL, 429, &[("Retry-After", &b" 7 "[..])], b"");
     let harness = Harness::admit(&PLUGIN, needs).expect("native secret admission");
     let port = harness
         .open_secret("vault-facts", &operator(""))
@@ -252,4 +252,61 @@ fn a_stated_lease_and_a_retry_after_hint_reach_the_answer() {
             "a 429 must be FAILED F_BUSY carrying Retry-After: {error:?}"
         ),
     }
+}
+
+#[test]
+fn token_material_that_cannot_be_a_header_is_refused_before_any_request() {
+    use busbar_plugin_test::suites::harness::Harness;
+    use busbar_plugin_test::{call_cx, PortError};
+    use std::time::Duration;
+
+    let mut needs = FakeNeeds::new();
+    needs
+        .secret("/token", b"s.live-token\r\nX-Injected: 1")
+        .fetch("GET", URL, 200, &[], KV2);
+    let harness = Harness::admit(&PLUGIN, needs).expect("native secret admission");
+    let port = harness
+        .open_secret("vault-crlf", &operator(""))
+        .expect("native open");
+    match harness.block_on(port.resolve(
+        call_cx(Duration::from_secs(10)),
+        br##"{"path":"kv/data/openai#api_key"}"##,
+    )) {
+        Ok(_) => panic!("a token with CR LF resolved"),
+        Err(error) => assert!(
+            matches!(error, PortError::Refused { code, .. } if code == R_CONFIG),
+            "a token with CR LF must be REFUSED R_CONFIG: {error:?}"
+        ),
+    }
+    assert!(harness.seen().is_empty(), "{:?}", harness.seen());
+}
+
+/// `check` declares the endpoint every read is built on, as the url crate writes it: a host spelled in another
+/// case (or an IPv4 address in another form) is the host core judges and the host a read goes to.
+#[test]
+fn the_declared_endpoint_is_the_host_a_read_goes_to() {
+    use busbar_plugin_test::call_cx;
+    use busbar_plugin_test::suites::harness::Harness;
+    use std::time::Duration;
+
+    let bag = format!(r#"{{"addr":"https://Vault.Example:8200","token":{TOKEN}}}"#).into_bytes();
+    let mut needs = FakeNeeds::new();
+    needs
+        .secret("/token", b"s.live-token")
+        .fetch("GET", URL, 200, &[], KV2);
+    let harness = Harness::admit(&PLUGIN, needs).expect("native secret admission");
+    harness
+        .check("vault-case", &bag)
+        .expect("endpoint declaration");
+    let port = harness
+        .open_secret("vault-case", &bag)
+        .expect("native open");
+    let answer = harness
+        .block_on(port.resolve(
+            call_cx(Duration::from_secs(10)),
+            br##"{"path":"kv/data/openai#api_key"}"##,
+        ))
+        .expect("native resolve");
+    assert_eq!(answer.value.as_slice(), b"sk-live");
+    harness.assert_needs_declared("a host in another case");
 }
