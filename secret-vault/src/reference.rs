@@ -29,32 +29,34 @@ struct Reference {
     field: Option<String>,
 }
 
-/// The `(vault path, field)` a reference's settings bytes name.
+/// Keep a suffixed reference in its decoded string for the lifetime of the request.
+#[derive(Debug)]
+pub(crate) enum Selection {
+    Explicit { path: String, field: String },
+    Suffix { path: String, separator: usize },
+}
+
+impl Selection {
+    pub(crate) fn parts(&self) -> (&str, &str) {
+        match self {
+            Self::Explicit { path, field } => (path, field),
+            Self::Suffix { path, separator } => (&path[..*separator], &path[*separator + 1..]),
+        }
+    }
+}
+
+/// The vault path and field a reference's settings bytes name.
 ///
 /// # Errors
 /// REFUSED `R_INVALID`, naming what is wrong. No text carries a value.
-pub(crate) fn parse(settings: &[u8]) -> Result<(String, String), Fail> {
-    let Object(reference): Object<Reference> = sonic_rs::from_slice(settings).map_err(|e| {
+pub(crate) fn parse(settings: &[u8]) -> Result<Selection, Fail> {
+    let Object(Reference { path, field }) = sonic_rs::from_slice(settings).map_err(|e| {
         invalid(format!(
             "vault secret reference must be an object naming `path` and optionally a string `field` (nothing \
              else is accepted): {}",
             plain(&e)
         ))
     })?;
-    split(reference.path, reference.field)
-}
-
-fn invalid(text: String) -> Fail {
-    Fail::refused_because(R_INVALID, text)
-}
-
-fn blank_path() -> Fail {
-    invalid("`path` in secret reference settings must not be blank".to_owned())
-}
-
-/// The `(vault path, field)` of `path` and the optional `field` key. With a `field` key, `path` is kept whole (a
-/// `#` left in it starts the request URL's fragment, as in 1.5.5); without, `path` is cut at its last `#`.
-fn split(mut path: String, field: Option<String>) -> Result<(String, String), Fail> {
     if path.trim().is_empty() {
         return Err(blank_path());
     }
@@ -64,20 +66,27 @@ fn split(mut path: String, field: Option<String>) -> Result<(String, String), Fa
                 "`field` in secret reference settings must not be blank".to_owned(),
             ));
         }
-        return Ok((path, field));
+        return Ok(Selection::Explicit { path, field });
     }
     match path.rsplit_once('#') {
         Some((p, f)) if p.trim().is_empty() && !f.is_empty() => Err(blank_path()),
         Some((p, f)) if !p.is_empty() && !f.trim().is_empty() => {
-            let (cut, field) = (p.len(), f.to_owned());
-            path.truncate(cut);
-            Ok((path, field))
+            let separator = p.len();
+            Ok(Selection::Suffix { path, separator })
         }
         _ => Err(invalid(format!(
             "vault secret reference must name a field to extract: either add a `field` key, or suffix `path` \
              with `#<field>` (e.g. \"kv/data/app#password\"); got path {path:?}"
         ))),
     }
+}
+
+fn invalid(text: String) -> Fail {
+    Fail::refused_because(R_INVALID, text)
+}
+
+fn blank_path() -> Fail {
+    invalid("`path` in secret reference settings must not be blank".to_owned())
 }
 
 /// `addr` as every request is built on it: its trailing slashes and any userinfo removed.
@@ -95,10 +104,13 @@ pub(crate) fn is_a_server_url(base: &str) -> bool {
         })
 }
 
+/// Vault's HTTP API root, appended to the configured base for endpoint declarations and reads.
+pub(crate) const API_ROOT: &str = "/v1/";
+
 /// `{base}/v1/`, the prefix of every request URL, as the `url` crate writes it. A base that crate cannot parse is
 /// kept as written; each request then fails on it, naming it.
 pub(crate) fn api(base: &str) -> String {
-    let raw = format!("{base}/v1/");
+    let raw = [base, API_ROOT].concat();
     url::Url::parse(&raw).map_or(raw, String::from)
 }
 

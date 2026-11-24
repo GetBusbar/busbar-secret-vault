@@ -74,8 +74,8 @@ fn the_reference_is_the_body_of_the_requests_config_record() {
     let mut request = Reply::new();
     request.put(tag::CONFIG, REFERENCE).unwrap();
     assert_eq!(crate::settings(request.as_bytes()), REFERENCE);
-    let (p, f) = reference::parse(crate::settings(request.as_bytes())).unwrap();
-    assert_eq!((p.as_str(), f.as_str()), ("kv/data/openai", "api_key"));
+    let selection = reference::parse(crate::settings(request.as_bytes())).unwrap();
+    assert_eq!(selection.parts(), ("kv/data/openai", "api_key"));
     // No CONFIG record first is no settings at all, which is refused.
     let mut other = Reply::new();
     other.put(tag::TEXT, REFERENCE).unwrap();
@@ -92,20 +92,17 @@ fn the_reference_is_the_body_of_the_requests_config_record() {
 
 #[test]
 fn a_hash_suffix_names_the_field_and_splits_on_the_last_hash() {
-    let (p, f) = reference::parse(br##"{"path":"kv/data/openai#api_key"}"##).unwrap();
-    assert_eq!((p.as_str(), f.as_str()), ("kv/data/openai", "api_key"));
-    let (p, f) = reference::parse(br##"{"path":"kv/data/a#b#c"}"##).unwrap();
-    assert_eq!((p.as_str(), f.as_str()), ("kv/data/a#b", "c"));
+    let selection = reference::parse(br##"{"path":"kv/data/openai#api_key"}"##).unwrap();
+    assert_eq!(selection.parts(), ("kv/data/openai", "api_key"));
+    let selection = reference::parse(br##"{"path":"kv/data/a#b#c"}"##).unwrap();
+    assert_eq!(selection.parts(), ("kv/data/a#b", "c"));
 }
 
 #[test]
 fn an_explicit_field_wins_and_keeps_the_path_whole() {
-    let (p, f) =
+    let selection =
         reference::parse(br##"{"path":"kv/data/openai#ignored","field":"api_key"}"##).unwrap();
-    assert_eq!(
-        (p.as_str(), f.as_str()),
-        ("kv/data/openai#ignored", "api_key")
-    );
+    assert_eq!(selection.parts(), ("kv/data/openai#ignored", "api_key"));
 }
 
 #[test]

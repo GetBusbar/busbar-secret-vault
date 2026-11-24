@@ -111,7 +111,7 @@ impl Open for Vault {
         let mut url = migrate::read(config)
             .map_err(|text| Fail::refused_because(R_CONFIG, text))?
             .base;
-        url.push_str("/v1/");
+        url.push_str(reference::API_ROOT);
         ends.fetch(&url, egress::OPERATOR_INFRASTRUCTURE);
         Ok(())
     }
@@ -130,8 +130,9 @@ impl Secret for Vault {
         _h: &'static busbar_plugin_abi::host::Host,
         request: ChainBytes,
     ) -> Result<Reply, Fail> {
-        let (vault_path, field) = request.with(|request| reference::parse(settings(request)))?;
-        let url = reference::request_url(&self.api, &vault_path)?;
+        let selection = request.with(|request| reference::parse(settings(request)))?;
+        let (vault_path, field) = selection.parts();
+        let url = reference::request_url(&self.api, vault_path)?;
         // The token for this one request: custody's, by handle, or the 1.x literal of the converting boot, lent.
         let held;
         let token: &[u8] = match &self.token {
@@ -156,7 +157,7 @@ impl Secret for Vault {
         })
         .await
         .map_err(|e| transport_fail(&url, e))?;
-        let retry_after = if fetched.status == 429 {
+        let retry_after = if fetched.status == http::StatusCode::TOO_MANY_REQUESTS.as_u16() {
             fetched
                 .headers
                 .iter()
@@ -167,9 +168,9 @@ impl Secret for Vault {
         };
         // The one VALUE record, written straight from where the material lies; the Reply is sized up front (an 8
         // byte head, the body padded to a multiple of 8), so it never grows and leaves no copy behind.
-        let reply = judge::judge(
-            &vault_path,
-            &field,
+        judge::judge(
+            vault_path,
+            field,
             &url,
             fetched.status,
             retry_after,
@@ -186,8 +187,7 @@ impl Secret for Vault {
                 }
                 Ok(reply)
             },
-        )??;
-        Ok(reply)
+        )?
     }
 }
 
