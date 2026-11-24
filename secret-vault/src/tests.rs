@@ -277,6 +277,15 @@ fn addr_userinfo_is_refused_and_never_echoed() {
     }
     assert!(reference::addr_refusal("https://vault.example:8200").is_none());
     assert!(reference::addr_refusal("https://vault.example/a@b").is_some());
+    // `?` and `#` end the authority as `/` does: an `@` after them is ambiguous, not a userinfo.
+    for addr in [
+        "https://canary/en@vault.example:8200",
+        "https://canary?x@vault.example:8200",
+        "https://canary#x@vault.example:8200",
+    ] {
+        let why = reference::addr_refusal(addr).unwrap_or_else(|| panic!("{addr}"));
+        assert!(why.contains("ambiguous"), "{addr}: {why}");
+    }
 }
 
 #[test]
@@ -422,6 +431,34 @@ fn the_body_cap_refuses_over_and_accepts_at_the_cap() {
     // The cap is judged before a redirect and any other status.
     failed(&ok(307, &big).unwrap_err(), F_LIMIT);
     failed(&ok(418, &big).unwrap_err(), F_LIMIT);
+}
+
+#[test]
+fn a_need_that_did_not_answer_keeps_its_class_and_names_what_failed() {
+    use busbar_plugin_abi::fail::{
+        failed::{F_TIMEOUT, F_UNAVAILABLE},
+        refused::R_CONFIG,
+    };
+    use busbar_plugin_abi::need::need::NeedErr;
+
+    // The FETCH to Vault: the request URL is named.
+    refused(&crate::transport_fail(URL, NeedErr::Denied), R_DENIED);
+    failed(&crate::transport_fail(URL, NeedErr::Timeout), F_TIMEOUT);
+    for error in [NeedErr::Unavailable, NeedErr::Closed, NeedErr::Tls] {
+        let f = crate::transport_fail(URL, error);
+        failed(&f, F_UNAVAILABLE);
+        assert!(f.text().contains(URL), "{}", f.text());
+    }
+    // The SECRET Need for the token: Vault was never asked, and a token custody cannot find is config.
+    refused(&crate::token_fail(NeedErr::Absent), R_CONFIG);
+    refused(&crate::token_fail(NeedErr::Denied), R_DENIED);
+    failed(&crate::token_fail(NeedErr::Timeout), F_TIMEOUT);
+    for error in [NeedErr::Unavailable, NeedErr::Closed, NeedErr::Tls] {
+        let f = crate::token_fail(error);
+        failed(&f, F_UNAVAILABLE);
+        assert!(f.text().contains("`token`"), "{}", f.text());
+        assert!(!f.text().contains("request to Vault"), "{}", f.text());
+    }
 }
 
 #[test]
@@ -572,42 +609,54 @@ fn the_whole_1_5_5_bag_converts_in_one_answer() {
 
 #[test]
 fn a_bag_that_could_never_serve_is_refused_naming_the_key() {
+    // A judgement this plugin words names the key. A refusal the guarded parser makes carries only its fixed
+    // class and position (README: parser errors expose only their class and position), never a key or a value.
     for (bag, key) in [
-        ("", "config"),
-        ("  \n", "config"),
-        ("[]", "config"),
-        (r#"{"token":{"$secret":1}}"#, "addr"),
-        (r#"{"addr":"https://v:8200"}"#, "token"),
-        (r#"{"addr":7,"token":{"$secret":1}}"#, "addr"),
-        (r#"{"addr":"ftp://v","token":{"$secret":1}}"#, "addr"),
+        ("", Some("none provided")),
+        ("  \n", Some("none provided")),
+        ("[]", None),
+        (r#"{"token":{"$secret":1}}"#, None),
+        (r#"{"addr":"https://v:8200"}"#, None),
+        (r#"{"addr":7,"token":{"$secret":1}}"#, None),
+        (
+            r#"{"addr":"ftp://v","token":{"$secret":1}}"#,
+            Some("`addr`"),
+        ),
         (
             r#"{"addr":"https://v:8200?x=1","token":{"$secret":1}}"#,
-            "addr",
+            Some("`addr`"),
         ),
-        (r#"{"addr":"https://v:8200","token":""}"#, "token"),
-        (r#"{"addr":"https://v:8200","token":17}"#, "token"),
+        (r#"{"addr":"https://v:8200","token":""}"#, Some("`token`")),
+        (r#"{"addr":"https://v:8200","token":17}"#, None),
         (
             r#"{"addr":"https://v:8200","token":{"$secret":1},"extra":1}"#,
-            "extra",
+            None,
         ),
         (
             r#"{"addr":"https://v:8200","token":{"$secret":1},"ca_cert_pem":"-----BEGIN"}"#,
-            "ca_cert_pem",
+            None,
         ),
         (
             r#"{"addr":"https://v:8200","token":{"$secret":1},"ca_cert_pem":[3]}"#,
-            "ca_cert_pem",
+            None,
         ),
         (
             r#"{"addr":"https://v:8200","token":{"$secret":1},"timeout_secs":"10"}"#,
-            "timeout_secs",
+            None,
         ),
     ] {
         let err = migrate::read(bag.as_bytes())
             .err()
             .unwrap_or_else(|| panic!("{bag}"));
         assert!(err.contains("hashicorp-vault"), "{err}");
-        assert!(err.contains(key), "{bag}: {err}");
+        match key {
+            Some(key) => assert!(err.contains(key), "{bag}: {err}"),
+            None => assert!(err.contains(" at line "), "{bag}: {err}"),
+        }
+        assert!(
+            !err.contains("BEGIN") && !err.contains("v:8200"),
+            "{bag}: {err}"
+        );
     }
 }
 

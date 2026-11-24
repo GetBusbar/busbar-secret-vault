@@ -95,8 +95,9 @@ pub(crate) fn base(addr: &str) -> String {
     addr.trim_end_matches('/').to_owned()
 }
 
-/// Whether `base` is an absolute `http` or `https` URL with a host and no query or fragment, which the `url` crate
-/// that builds every request URL ([`api`], [`request_url`]) also parses: what every request URL is built on.
+/// Whether `base`, what every request URL is built on, is an absolute `http` or `https` URL with a host and no
+/// query or fragment (judged by `http::Uri`), and parses with the `url` crate too, which builds every request URL
+/// ([`api`], [`request_url`]).
 pub(crate) fn is_a_server_url(base: &str) -> bool {
     !base.contains(['?', '#'])
         && base.parse::<http::Uri>().is_ok_and(|u| {

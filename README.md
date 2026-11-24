@@ -182,7 +182,7 @@ plugins:
 
 secrets:
   vault:
-    config:
+    settings:
       addr: "https://vault.internal:8200"
       token: { env: VAULT_TOKEN }
 
@@ -206,9 +206,12 @@ get`/the Vault UI show), with the field to extract named either as a
 `cargo test` (run at the workspace root, in CI) runs:
 
 - `busbar-secret-vault`'s hermetic unit tests: reference parsing, the request it builds, response error classes and
-  safe diagnostics, the body cap, the config refusals and the 1.5.5 migration (`secret-vault/src/tests.rs`);
+  safe diagnostics, the body cap, the config refusals and the 1.5.5 migration (`secret-vault/src/tests.rs`), and
+  the frozen 1.5.5 response and migration contracts with their wipe proofs (`secret-vault/src/borrowed_json_tests.rs`);
 - `secret-vault-plugin/tests/suites.rs`: the plugin through `busbar-plugin-test`'s secret and migrate suites
   (describe, open, `check`'s endpoint, resolve through FakeNeeds; C-LIMITS and C-LIFT);
+- `secret-vault-plugin/tests/url_credential.rs`: an `addr` with a credential or an ambiguous `@` is refused and the
+  token never reaches another host;
 - `secret-vault-plugin/tests/abi_scan.rs`: R131, no unsafe outside the boundary.
 
 The real-Vault and real-transport end-to-end cases belong to QA (GetBusbar/busbar #217).

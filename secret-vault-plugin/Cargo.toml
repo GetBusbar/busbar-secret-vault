@@ -5,7 +5,7 @@ version = "1.6.0"
 publish = false            # first-party signed cdylib, shipped as a packed/signed tarball, not to crates.io
 edition = "2021"
 rust-version.workspace = true
-description = "The HashiCorp Vault secret backend as a droppable busbar plugin: a cdylib exporting the secret kind's header. Drop it in the plugins folder, add secrets.<name>.config: { addr, token }, and reference secrets as { module: <name>, settings: { path: \"kv/data/name#field\" } }."
+description = "The HashiCorp Vault secret backend as a droppable busbar plugin: a cdylib exporting the secret kind's header. Drop it in the plugins folder, add secrets.<name>.settings: { addr, token }, and reference secrets as { module: <name>, settings: { path: \"kv/data/name#field\" } }."
 license = "Apache-2.0"
 
 [lib]
