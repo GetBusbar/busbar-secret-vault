@@ -108,9 +108,8 @@ struct Trust {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Bag<'a> {
-    #[serde(borrow, deserialize_with = "addr_text")]
     addr: &'a str,
-    #[serde(borrow, deserialize_with = "token_value")]
+    #[serde(borrow)]
     token: Token<'a>,
     #[serde(default, deserialize_with = "trust_handle")]
     ca_cert_pem: Option<Trust>,
@@ -120,32 +119,15 @@ struct Bag<'a> {
     timeout_secs: Option<u64>,
 }
 
-/// A value's refusal, naming its key: serde's own type errors name only the type they expected. The cause is
-/// shown as [`crate::reference::plain`] shows it, so no quoted value reaches the text.
-fn named<E: de::Error>(key: &str, error: &E) -> E {
-    E::custom(format_args!("`{key}`: {}", crate::reference::plain(error)))
-}
-
-fn addr_text<'de: 'a, 'a, D: Deserializer<'de>>(deserializer: D) -> Result<&'a str, D::Error> {
-    <&'a str>::deserialize(deserializer).map_err(|e| named("addr", &e))
-}
-
-fn token_value<'de: 'a, 'a, D: Deserializer<'de>>(deserializer: D) -> Result<Token<'a>, D::Error> {
-    Token::deserialize(deserializer).map_err(|e| named("token", &e))
-}
-
 /// `ca_cert_pem`: a trust handle object or null.
 fn trust_handle<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Trust>, D::Error> {
     Option::<crate::reference::Object<Trust>>::deserialize(deserializer)
         .map(|handle| handle.map(|crate::reference::Object(trust)| trust))
-        .map_err(|e| named("ca_cert_pem", &e))
 }
 
 /// A `timeout_secs` that is written is a whole number of seconds (serde's own `Option` reads `null` as absent).
 fn stated_seconds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
-    u64::deserialize(deserializer)
-        .map(Some)
-        .map_err(|e| named("timeout_secs", &e))
+    u64::deserialize(deserializer).map(Some)
 }
 
 /// The canonical bag: the current keys only, borrowed from the bag it was read from.

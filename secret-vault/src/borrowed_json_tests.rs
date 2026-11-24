@@ -10,7 +10,15 @@ use busbar_plugin_abi::fail::{
     refused::{R_INVALID, R_NOT_FOUND},
 };
 use busbar_plugin_abi::secure::SecureVec;
+use busbar_plugin_abi::types::Status;
 use sonic_rs::JsonValueTrait as _;
+
+/// An answer's class: its status and its code. A code alone does not tell them apart (R_NOT_FOUND and F_PROTOCOL
+/// are both 3), and a refusal is final where a failure is retried.
+type Class = (Status, u32);
+const INVALID: Class = (Status::REFUSED, R_INVALID);
+const NOT_FOUND: Class = (Status::REFUSED, R_NOT_FOUND);
+const PROTOCOL: Class = (Status::FAILED, F_PROTOCOL);
 
 #[cfg(not(target_env = "msvc"))]
 #[global_allocator]
@@ -30,30 +38,30 @@ fn extract(body: &[u8]) -> Result<SecureVec, busbar_plugin_abi::fail::Fail> {
 
 // The pre-port selector, intentionally retained only as a functional compatibility oracle.
 // It is never called with a Q24 canary: LazyValue and String do not provide custody.
-fn original_selection(body: &[u8]) -> Result<String, u32> {
+fn original_selection(body: &[u8]) -> Result<String, Class> {
     match sonic_rs::get(body, std::iter::empty::<&str>()) {
         Ok(root) if root.is_object() => {}
-        Ok(_) => return Err(R_INVALID),
-        Err(_) => return Err(F_PROTOCOL),
+        Ok(_) => return Err(INVALID),
+        Err(_) => return Err(PROTOCOL),
     }
     match sonic_rs::get(body, ["data", "data"]) {
         Ok(data) if data.is_object() => {}
-        _ => return Err(R_INVALID),
+        _ => return Err(INVALID),
     }
     let value = sonic_rs::get(body, ["data", "data", "key"]).map_err(|error| {
         if error.is_not_found() {
-            R_NOT_FOUND
+            NOT_FOUND
         } else {
-            F_PROTOCOL
+            PROTOCOL
         }
     })?;
     if value.is_null() {
-        return Err(R_INVALID);
+        return Err(INVALID);
     }
     if value.is_str() {
-        let text: String = sonic_rs::from_str(value.as_raw_str()).map_err(|_| F_PROTOCOL)?;
+        let text: String = sonic_rs::from_str(value.as_raw_str()).map_err(|_| PROTOCOL)?;
         return if text.is_empty() {
-            Err(R_INVALID)
+            Err(INVALID)
         } else {
             Ok(text)
         };
@@ -96,7 +104,7 @@ fn response_shape_first_decoded_key_and_late_syntax_match_the_original_selector(
     ] {
         let actual = extract(body.as_bytes())
             .map(|value| String::from_utf8(value.to_vec()).unwrap())
-            .map_err(|error| error.code());
+            .map_err(|error| (error.status(), error.code()));
         assert_eq!(actual, original_selection(body.as_bytes()), "{body}");
     }
 }
@@ -113,7 +121,7 @@ fn response_checked_skip_depth_remains_independent_of_native_dom_limits() {
             assert!(expected.is_ok(), "checked-skip depth {depth}");
             let actual = extract(body.as_bytes())
                 .map(|value| String::from_utf8(value.to_vec()).unwrap())
-                .map_err(|error| error.code());
+                .map_err(|error| (error.status(), error.code()));
             assert_eq!(actual, expected, "depth {depth}");
         }
     }
