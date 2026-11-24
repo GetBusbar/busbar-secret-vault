@@ -176,7 +176,9 @@ fn extract<T>(
     body: &[u8],
     take: impl FnOnce(&[u8]) -> T,
 ) -> Result<T, Fail> {
-    // The whole body must be JSON, so a cut-off reply never yields a secret; after that a miss is structure.
+    // The body's first JSON value must be complete (structurally well-formed), so a cut-off reply never yields a
+    // secret; after that a miss is structure. Input after that value is not judged, as 1.5.5's reader did not
+    // (borrowed_json_tests).
     if let Err(e) = sonic_rs::get(body, std::iter::empty::<&str>()) {
         return Err(not_json(vault_path, &e));
     }

@@ -3,14 +3,11 @@
 
 //! PLUGIN-URL-CREDENTIAL (pm/triage/PLUGIN-URL-CREDENTIAL.md): an `addr` whose literal `@` follows a `/`, `?` or
 //! `#` is ambiguous: `https://tok/en@vault.example:8200` reads as host `tok` with path `/en@vault.example:8200`.
-//! Today `reference::base` (secret-vault/src/reference.rs:93-95, `without_userinfo` :149-162) only looks for an
-//! `@` before the first `/`, finds none, keeps the text, `is_a_server_url` accepts it, `check` declares
-//! `https://tok/...` and every resolve sends `X-Vault-Token` to host `tok`. Core does not stop it: the endpoint
-//! is the one `check` declared, and the operator-infrastructure class admits any resolvable, non-metadata host
-//! (see the triage file). These tests assert the fail-closed rule hook-webrequest and export-webhook apply:
-//! `check` and `open` refuse with R_CONFIG, the words name `addr` and echo nothing of it, and no FETCH leaves.
-//!
-//! EXPECTED RED at the pinned revision until the shared rule lands.
+//! Before `reference::addr_refusal`, such an addr was kept, `check` declared `https://tok/...` and every resolve
+//! sent `X-Vault-Token` to host `tok`. Core does not stop it: the endpoint is the one `check` declared, and the
+//! operator-infrastructure class admits any resolvable, non-metadata host (see the triage file). These tests
+//! assert the fail-closed rule hook-webrequest and export-webhook apply: `check` and `open` refuse with R_CONFIG,
+//! the words name `addr` and echo nothing of it, and no FETCH leaves.
 
 use std::time::Duration;
 
@@ -68,7 +65,7 @@ fn an_ambiguous_addr_is_refused_at_check_and_open() {
 }
 
 /// The leak itself, end to end: if the ambiguous addr opens, a resolve must still never FETCH host `canary`
-/// (the token rides every FETCH as `X-Vault-Token`). Today it does; the failure message names the URL it went to.
+/// (the token rides every FETCH as `X-Vault-Token`); the failure message names the URL it went to.
 #[test]
 fn the_vault_token_never_goes_to_the_host_an_ambiguous_addr_reads_as() {
     let addr = "https://canary/en@vault.example:8200";
