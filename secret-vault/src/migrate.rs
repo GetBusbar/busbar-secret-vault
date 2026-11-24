@@ -157,7 +157,7 @@ impl Settled {
 
 /// The bag in the form the instance runs on.
 pub(crate) struct Read {
-    /// `addr` without its trailing slashes and userinfo ([`crate::reference::base`]).
+    /// `addr` without its trailing slashes ([`crate::reference::base`]).
     pub base: String,
     pub token: TokenSource,
     pub trust: TrustHandle,
@@ -183,6 +183,9 @@ pub(crate) fn read(config: &[u8]) -> Result<Read, String> {
     let crate::reference::Object(bag): crate::reference::Object<Bag<'_>> =
         sonic_rs::from_slice_borrowed(config, &mut decoded)
             .map_err(|e| refuse(&crate::reference::plain(&e)))?;
+    if let Some(why) = crate::reference::addr_refusal(bag.addr) {
+        return Err(refuse(why));
+    }
     let base = crate::reference::base(bag.addr);
     if !crate::reference::is_a_server_url(&base) {
         return Err(refuse(
