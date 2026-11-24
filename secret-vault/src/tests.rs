@@ -296,6 +296,9 @@ fn only_a_server_url_is_an_addr() {
         "https://vault.internal?x=1",
         "https://vault.internal#frag",
         "/v1/secret",
+        // http::Uri takes these hosts; the url crate every request URL is built with does not.
+        "https://10.0.0.256:8200",
+        "https://vault.1:8200",
     ] {
         assert!(!is_a_server_url(&base(bad)), "{bad:?}");
     }
@@ -415,6 +418,31 @@ fn the_body_cap_refuses_over_and_accepts_at_the_cap() {
     refused(&ok(404, &big).unwrap_err(), R_NOT_FOUND);
     refused(&ok(403, &big).unwrap_err(), R_DENIED);
     failed(&ok(503, &big).unwrap_err(), F_UPSTREAM);
+    failed(&ok(429, &big).unwrap_err(), F_BUSY);
+    // The cap is judged before a redirect and any other status.
+    failed(&ok(307, &big).unwrap_err(), F_LIMIT);
+    failed(&ok(418, &big).unwrap_err(), F_LIMIT);
+}
+
+#[test]
+fn only_token_material_that_can_be_a_header_is_sent() {
+    use busbar_plugin_abi::fail::refused::R_CONFIG;
+    for good in [&b"s.live-token"[..], b"a\tb", b"~", b"\x80\xff"] {
+        assert!(crate::sendable(good).is_ok(), "{good:?}");
+    }
+    for bad in [
+        &b""[..],
+        b"s.tok\r\nX-Other: 1",
+        b"s.tok\n",
+        b"s.\0tok",
+        b"\x1f",
+        b"s.tok\x7f",
+    ] {
+        let e = crate::sendable(bad).unwrap_err();
+        refused(&e, R_CONFIG);
+        assert!(e.text().contains("`token`"), "{}", e.text());
+        assert!(!e.text().contains("s.tok"), "{}", e.text());
+    }
 }
 
 #[test]
@@ -566,12 +594,20 @@ fn a_bag_that_could_never_serve_is_refused_naming_the_key() {
             r#"{"addr":"https://v:8200","token":{"$secret":1},"ca_cert_pem":"-----BEGIN"}"#,
             "ca_cert_pem",
         ),
+        (
+            r#"{"addr":"https://v:8200","token":{"$secret":1},"ca_cert_pem":[3]}"#,
+            "ca_cert_pem",
+        ),
+        (
+            r#"{"addr":"https://v:8200","token":{"$secret":1},"timeout_secs":"10"}"#,
+            "timeout_secs",
+        ),
     ] {
         let err = migrate::read(bag.as_bytes())
             .err()
             .unwrap_or_else(|| panic!("{bag}"));
         assert!(err.contains("hashicorp-vault"), "{err}");
-        let _ = key;
+        assert!(err.contains(key), "{bag}: {err}");
     }
 }
 

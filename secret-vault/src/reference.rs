@@ -29,7 +29,8 @@ struct Reference {
     field: Option<String>,
 }
 
-/// Keep a suffixed reference in its decoded string for the lifetime of the request.
+/// The vault path and field a reference names: the two keys as given, or a suffixed `path` kept in its decoded
+/// string, split at `separator` (the last `#`), for the lifetime of the request.
 #[derive(Debug)]
 pub(crate) enum Selection {
     Explicit { path: String, field: String },
@@ -94,14 +95,15 @@ pub(crate) fn base(addr: &str) -> String {
     addr.trim_end_matches('/').to_owned()
 }
 
-/// Whether `base` is an absolute `http` or
-/// `https` URL with a host and no query or fragment: what every request URL is built on.
+/// Whether `base` is an absolute `http` or `https` URL with a host and no query or fragment, which the `url` crate
+/// that builds every request URL ([`api`], [`request_url`]) also parses: what every request URL is built on.
 pub(crate) fn is_a_server_url(base: &str) -> bool {
     !base.contains(['?', '#'])
         && base.parse::<http::Uri>().is_ok_and(|u| {
             matches!(u.scheme_str(), Some("http" | "https"))
                 && u.host().is_some_and(|h| !h.is_empty())
         })
+        && url::Url::parse(base).is_ok()
 }
 
 /// Vault's HTTP API root, appended to the configured base for endpoint declarations and reads.
