@@ -89,12 +89,12 @@ fn blank_path() -> Fail {
     invalid("`path` in secret reference settings must not be blank".to_owned())
 }
 
-/// `addr` as every request is built on it: its trailing slashes and any userinfo removed.
+/// `addr` as every request is built on it: its trailing slashes removed (userinfo is refused by [`addr_refusal`]).
 pub(crate) fn base(addr: &str) -> String {
-    without_userinfo(addr.trim_end_matches('/'))
+    addr.trim_end_matches('/').to_owned()
 }
 
-/// Whether `base` (an `addr` without its userinfo, which is stripped as a credential) is an absolute `http` or
+/// Whether `base` is an absolute `http` or
 /// `https` URL with a host and no query or fragment: what every request URL is built on.
 pub(crate) fn is_a_server_url(base: &str) -> bool {
     !base.contains(['?', '#'])
@@ -140,10 +140,18 @@ pub(crate) fn request_url(api: &str, vault_path: &str) -> Result<String, Fail> {
     Ok(parsed.into())
 }
 
-/// `addr` with any userinfo removed: the host strips it from the dial target as a credential, so it must never
-/// reach a refusal text or `Debug`. The authority is the text after `://` (when a scheme is there, else from the
-/// start) up to the first `/`, `?` or `#`; everything up to and including its LAST `@` is dropped.
-fn without_userinfo(addr: &str) -> String {
+/// Why `addr`, as written, cannot be trusted to name one host, or `None` when it can. The authority is the text
+/// after `://` (when a scheme is there, else from the start) up to the first `/`, `?` or `#`. The texts never
+/// echo any part of `addr`: it may hold a credential.
+///
+/// * an `@` after the authority, or any `@` in an `addr` that does not parse, is ambiguous: `https://tok/en@host`
+///   reads as host `tok`, so the Vault token would go to the wrong host;
+/// * any userinfo (an `@` inside the authority) is refused: the Vault token is the credential, and a stripped
+///   userinfo would be a credential silently dropped.
+pub(crate) fn addr_refusal(addr: &str) -> Option<&'static str> {
+    if !addr.contains('@') {
+        return None;
+    }
     let start = match addr.find("://") {
         Some(i) if !addr[..i].contains(['/', '?', '#']) => i + 3,
         _ => 0,
@@ -151,10 +159,17 @@ fn without_userinfo(addr: &str) -> String {
     let end = addr[start..]
         .find(['/', '?', '#'])
         .map_or(addr.len(), |i| start + i);
-    match addr[start..end].rfind('@') {
-        Some(at) => format!("{}{}", &addr[..start], &addr[start + at + 1..]),
-        None => addr.to_owned(),
+    if addr[end..].contains('@') || addr.parse::<http::Uri>().is_err() {
+        return Some(
+            "`addr` is ambiguous: an '@' follows the host, so a credential could be read as the host; write it as %40",
+        );
     }
+    if addr[start..end].contains('@') {
+        return Some(
+            "`addr` must not carry a user name or password: the Vault token is the credential; remove the userinfo",
+        );
+    }
+    None
 }
 
 /// A parser error as text that can be shown: sonic-rs appends a fragment of the input near the error (a

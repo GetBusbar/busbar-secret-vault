@@ -99,13 +99,16 @@ fn the_vault_token_never_goes_to_the_host_an_ambiguous_addr_reads_as() {
     );
 }
 
-/// The control: a percent-encoded `/` in a userinfo is not ambiguous, and the userinfo never reaches the FETCH.
+/// The control: a percent-encoded `/` in a userinfo is not ambiguous, but R3 refuses any userinfo in `addr`
+/// (the Vault token is the credential), at check and at open, echoing nothing of it.
 #[test]
-fn an_unambiguous_addr_with_userinfo_is_accepted() {
+fn an_unambiguous_addr_with_userinfo_is_refused() {
     let mut needs = FakeNeeds::new();
     needs.secret("/token", b"s.live-token");
     let h = Harness::admit(&PLUGIN, needs).expect("the image is admitted");
-    let ok = operator("https://canary%2Fen@vault.example:8200");
-    h.check("vault", &ok).expect("check accepts");
-    h.open_secret("vault", &ok).expect("open accepts");
+    let addr = "https://canary%2Fen@vault.example:8200";
+    let bad = operator(addr);
+    refused_without_the_addr(h.check("vault", &bad), addr, "check");
+    refused_without_the_addr(h.open_secret("vault", &bad).map(|_| ()), addr, "open");
+    assert!(h.seen().is_empty(), "{:?}", h.seen());
 }

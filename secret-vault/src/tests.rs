@@ -264,18 +264,19 @@ fn an_addr_path_prefix_is_kept() {
 }
 
 #[test]
-fn addr_userinfo_never_reaches_a_url_or_a_text() {
-    let b = base("https://user:hunter2@vault.example:8200");
-    assert_eq!(b, "https://vault.example:8200");
-    assert!(!request_url(&api(&b), "kv/data/x")
-        .unwrap()
-        .contains("hunter2"));
-    let escape = request_url(&api(&b), "../x").unwrap_err();
-    assert!(!escape.text().contains("hunter2"), "{}", escape.text());
-    let err = migrate::read(br#"{"addr":"https://user:hunter2@:8200?x","token":{"$secret":1}}"#)
-        .err()
-        .unwrap();
-    assert!(!err.contains("hunter2"), "{err}");
+fn addr_userinfo_is_refused_and_never_echoed() {
+    for addr in [
+        "https://user:hunter2@vault.example:8200",
+        "https://user:hunter2@:8200?x",
+    ] {
+        let bag = format!(r#"{{"addr":"{addr}","token":{{"$secret":1}}}}"#);
+        let err = migrate::read(bag.as_bytes()).err().unwrap();
+        assert!(err.contains("`addr`"), "{err}");
+        assert!(!err.contains("hunter2"), "{err}");
+        assert!(!err.contains("vault.example"), "{err}");
+    }
+    assert!(reference::addr_refusal("https://vault.example:8200").is_none());
+    assert!(reference::addr_refusal("https://vault.example/a@b").is_some());
 }
 
 #[test]
@@ -283,7 +284,6 @@ fn only_a_server_url_is_an_addr() {
     for good in [
         "https://vault.internal:8200",
         "http://127.0.0.1:8200/",
-        "https://u:p@vault.internal",
         "https://gw.example/vault",
     ] {
         assert!(is_a_server_url(&base(good)), "{good}");
