@@ -114,6 +114,9 @@ fn a_malformed_reference_is_refused_invalid_before_any_request() {
         br##"{"path":"kv/data/openai#"}"##,
         br##"{"path":"#field"}"##,
         br#"{"path":"  ","field":"x"}"#,
+        // A path blank before its fragment reads the API root, as `#field` would: blank either way.
+        br##"{"path":"#app","field":"x"}"##,
+        br##"{"path":" #app","field":"x"}"##,
         br#"{"path":"kv/data/openai","field":" "}"#,
         br#"{"path":"kv/data/openai","field":7}"#,
         br#"{"path":7}"#,
@@ -444,6 +447,14 @@ fn a_need_that_did_not_answer_keeps_its_class_and_names_what_failed() {
     // The FETCH to Vault: the request URL is named.
     refused(&crate::transport_fail(URL, NeedErr::Denied), R_DENIED);
     failed(&crate::transport_fail(URL, NeedErr::Timeout), F_TIMEOUT);
+    let limit = crate::transport_fail(URL, NeedErr::Limit);
+    failed(&limit, F_LIMIT);
+    assert!(limit.text().contains(URL), "{}", limit.text());
+    assert!(
+        limit.text().contains(&MAX_RESPONSE_BYTES.to_string()),
+        "{}",
+        limit.text()
+    );
     for error in [NeedErr::Unavailable, NeedErr::Closed, NeedErr::Tls] {
         let f = crate::transport_fail(URL, error);
         failed(&f, F_UNAVAILABLE);
@@ -736,6 +747,11 @@ fn a_parse_error_never_quotes_the_body_the_bag_or_the_reference() {
     }
     let e = reference::parse(format!(r#"{{"path":"{CANARY}","field":"{CANARY}" oops"#).as_bytes())
         .unwrap_err();
+    assert!(!e.text().contains(CANARY), "{}", e.text());
+    // A string where the object belongs: serde quotes it (`invalid type: string "..."`), and `plain` redacts it.
+    let e = reference::parse(format!(r#""{CANARY}""#).as_bytes()).unwrap_err();
+    refused(&e, R_INVALID);
+    assert!(e.text().contains("<redacted>"), "{}", e.text());
     assert!(!e.text().contains(CANARY), "{}", e.text());
 }
 

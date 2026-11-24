@@ -67,6 +67,11 @@ pub(crate) fn parse(settings: &[u8]) -> Result<Selection, Fail> {
                 "`field` in secret reference settings must not be blank".to_owned(),
             ));
         }
+        // The request URL ends `path` at its first `#` (a fragment is never sent), so a path blank before it would
+        // read the API root: blank, as the suffix form `#field` is.
+        if path.split('#').next().unwrap_or_default().trim().is_empty() {
+            return Err(blank_path());
+        }
         return Ok(Selection::Explicit { path, field });
     }
     match path.rsplit_once('#') {

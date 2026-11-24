@@ -105,8 +105,9 @@ after `{addr}/v1/` — this plugin never prepends a mount or a `data/`
 segment itself. As in 1.5.5, the URL is normalised like any http(s) URL: `\` is `/`, `.` segments are dropped and `..` pops the segment before it. A `path` that would leave `{addr}/v1/` is refused INVALID, so the token never goes to anything else on that host. A blank `path`, and any setting other than `path` and
 `field`, is refused INVALID.
 
-A 404 (no secret at that path), a 403 (bad token / missing Vault
-policy), and a 5xx (Vault itself unhealthy) each surface as a distinct,
+A 404 (no secret at that path), a 401 or 403 (bad token / missing Vault
+policy), a 429 (rate limited; its `Retry-After` seconds are passed on)
+and a 5xx (Vault itself unhealthy) each surface as a distinct,
 specific error — never collapsed into a generic "resolve failed", and
 never an empty `Ok`: an empty field is refused INVALID. A redirect (3xx)
 is not followed (the token is never sent to a host the operator did not
