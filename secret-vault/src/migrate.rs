@@ -3,7 +3,8 @@
 
 //! The one place that knows an older settings bag (IF §47, §12.10, rule 8): `read` takes the bag `open` and
 //! `check` receive, in any shape this plugin supports, and `settled` turns an older one into the canonical bag
-//! and the core config fragments it carried. Reached only from `Open::open`, `Open::check` and `Open::settled`.
+//! and the core config fragments it carried. Reached only from `Open::open` and `Open::check`; `Open::settled`
+//! writes what `open` kept.
 //!
 //! The marker is the bag itself: the current bag has `addr`, a `$secret` handle at `token` and, optionally, a
 //! `$trust` handle or null at `ca_cert_pem`. Anything else this plugin supports is converted, once, on every

@@ -52,7 +52,7 @@ mod reference;
 mod tests;
 
 use busbar_plugin_abi::fail::{
-    failed::{F_TIMEOUT, F_UNAVAILABLE},
+    failed::{F_LIMIT, F_TIMEOUT, F_UNAVAILABLE},
     refused::{R_CONFIG, R_DENIED},
     Fail,
 };
@@ -253,6 +253,11 @@ fn transport_fail(url: &str, error: NeedErr) -> Fail {
         NeedErr::Unavailable | NeedErr::Closed | NeedErr::Tls => {
             (F_UNAVAILABLE, "Vault is unreachable or its TLS failed")
         }
+        // The host stops a reply past `max_body` before its status reaches `judge`: the body cap, named here.
+        NeedErr::Limit => (
+            F_LIMIT,
+            "Vault's reply exceeds the 1048576-byte response cap",
+        ),
         other => return Fail::from(other),
     };
     Fail::failed_because(code, format!("request to Vault ({url}) failed: {why}"))
