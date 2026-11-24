@@ -65,7 +65,7 @@ pub(crate) fn judge<T>(
             ),
         ));
     }
-    if status == 429 {
+    if status == http::StatusCode::TOO_MANY_REQUESTS.as_u16() {
         let busy = Fail::failed_because(
             F_BUSY,
             format!(
