@@ -47,7 +47,7 @@ fn kv2(data: &str) -> String {
 }
 
 #[test]
-fn a_plain_string_is_lent_out_of_the_body_and_never_copied() {
+fn values_that_need_no_transformation_are_lent_from_the_body() {
     // Whether the material `judge` lends lies inside the reply's own body.
     let lent = |data: &str| {
         let body = kv2(data);
@@ -58,7 +58,10 @@ fn a_plain_string_is_lent_out_of_the_body_and_never_copied() {
         .unwrap()
     };
     assert!(lent(r#"{"api_key":"shared-custody"}"#));
-    // An escaped string is decoded and a non-string is compacted: each in its own wiped buffer.
+    assert!(lent(r#"{"api_key":-1.50e+3}"#));
+    assert!(lent(r#"{"api_key":false}"#));
+    assert!(lent(r#"{"api_key":{"nested":["a b",1]}}"#));
+    // Decoding escapes and removing insignificant whitespace each require a wiped buffer.
     assert!(!lent(r#"{"api_key":"line\n"}"#));
     assert!(!lent(r#"{"api_key": [1, 2]}"#));
 }
