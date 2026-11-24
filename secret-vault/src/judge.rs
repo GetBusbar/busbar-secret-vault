@@ -208,7 +208,13 @@ fn extract<T>(
     }
     let raw = value.as_raw_str();
     if !value.is_str() {
-        return Ok(take(&compact(raw)));
+        let bytes = raw.as_bytes();
+        if value.is_array() || value.is_object() {
+            if let Some(compacted) = compact(bytes) {
+                return Ok(take(&compacted));
+            }
+        }
+        return Ok(take(bytes));
     }
     let inner = &raw[1..raw.len() - 1];
     if inner.is_empty() {
@@ -225,23 +231,30 @@ fn extract<T>(
     Ok(take(text.as_bytes()))
 }
 
-/// `raw` JSON text without the insignificant whitespace outside its strings: what 1.5.5's value printing wrote
-/// for a number, a boolean, an array or an object, in an exactly sized, wiped buffer.
-fn compact(raw: &str) -> SecureVec {
-    let mut out = SecureVec::with_capacity(raw.len()).expect("secure JSON output allocation");
+/// Remove insignificant whitespace from an array or object, retaining the original bytes when already compact.
+fn compact(raw: &[u8]) -> Option<SecureVec> {
+    let mut out = None;
+    let mut start = 0;
     let (mut in_string, mut escaped) = (false, false);
-    for &b in raw.as_bytes() {
+    for (i, &b) in raw.iter().enumerate() {
         if !in_string && matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
-            continue;
-        }
-        out.extend_from_slice(&[b]);
-        if escaped {
+            if start < i {
+                out.get_or_insert_with(|| {
+                    SecureVec::with_capacity(raw.len()).expect("secure JSON output allocation")
+                })
+                .extend_from_slice(&raw[start..i]);
+            }
+            start = i + 1;
+        } else if escaped {
             escaped = false;
         } else if in_string && b == b'\\' {
             escaped = true;
         } else if b == b'"' {
             in_string = !in_string;
         }
+    }
+    if let Some(out) = &mut out {
+        out.extend_from_slice(&raw[start..]);
     }
     out
 }
