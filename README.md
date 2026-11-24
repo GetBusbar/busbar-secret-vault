@@ -61,8 +61,9 @@ through the host's framed one-shot http exchange over its declared need
 (`operator-infrastructure`, the target from `addr`, `ca_cert_pem` as an
 extra trusted root); a read that cannot finish now answers PENDING and
 the host re-invokes it on the wake. The token is the Statement's one
-secret reference: the kernel resolves `settings.token` through the
-bootstrap secret plugins and hands the material to `open`. Error texts
+secret reference: the kernel binds `settings.token` to a secret handle,
+and each read resolves it through the bootstrap secret plugins for that
+one request; the plugin does not hold it. Error texts
 name the path and the URL, never the token or the value.
 
 Auth is deliberately scoped to exactly one Vault auth method: a
@@ -77,14 +78,14 @@ AppRole/Kubernetes login flows are a natural future extension of
 
 | Setting | Required | Default | Notes |
 |---|---|---|---|
-| `addr` | yes | — | The Vault server address, e.g. `https://vault.internal:8200` (or `http://127.0.0.1:8200` for a local dev-mode server). It must be an `http://` or `https://` URL naming a host, with no query or fragment; any userinfo is stripped. |
-| `token` | yes | — | The Vault token sent as `X-Vault-Token` on every read. Should be delivered as a secret reference (`{ env: VAULT_TOKEN }`), never a plaintext literal. The kernel resolves it through the bootstrap secret plugins (the built-in `env`/`file` forms, or another secret plugin) and hands the material to `open`. Material containing a C0 control other than TAB, or DEL, is refused at `open`/`refresh`, since it could never be sent as a header. |
+| `addr` | yes | — | The Vault server address, e.g. `https://vault.internal:8200` (or `http://127.0.0.1:8200` for a local dev-mode server). It must be an `http://` or `https://` URL naming a host, with no query or fragment. Any userinfo is refused (the token is the credential), as is an `addr` with an `@` after the host, which could send the token to the wrong host. |
+| `token` | yes | — | The Vault token sent as `X-Vault-Token` on every read. Should be delivered as a secret reference (`{ env: VAULT_TOKEN }`), never a plaintext literal. The kernel binds it as a secret handle, and each read resolves the material through the bootstrap secret plugins (the built-in `env`/`file` forms, or another secret plugin). Material that is empty, or contains a C0 control other than TAB, or DEL, is refused when a read would send it, since it could never be sent as a header. |
 | `ca_cert_pem` | no | — | An additional trusted root CA (PEM), layered on top of the built-in public root store — for a self-hosted Vault behind a private CA. Never disables certificate validation. A value holding no `-----BEGIN CERTIFICATE-----` block, or a block whose body is not valid base64 or not a DER SEQUENCE of its stated length, is refused (`invalid ca_cert_pem: ...`). |
-| `timeout_secs` | no | `10` | HTTP timeout (connect + total), in seconds; at least 1. The host bounds every resolve by its 30 s call deadline, so a larger value cannot extend it. |
+| `timeout_secs` | no | — | The 1.5.5 HTTP timeout, in whole seconds; at least 1. `open` moves it to this instance's `limits.timeout_ms` (capped at 600000 ms) and drops it from the settings; without it, core's own call timeout applies. The host bounds every resolve by its 30 s call deadline, so a larger value cannot extend it. |
 
 Unknown config fields are rejected — a typo'd or
-stray key fails loudly at boot instead of being silently ignored. `validate`,
-`open` and `refresh` refuse the same settings, naming the key; all
+stray key fails loudly at boot instead of being silently ignored. `check`
+and `open` refuse the same settings, naming the key; all
 refusals omit configuration values. Parser errors expose only their class and position;
 schema errors identify the expected setting or type.
 
@@ -101,7 +102,7 @@ must name which field to extract, in one of two equivalent forms:
 
 If both are given, the explicit `field` key wins. `path` is used
 after `{addr}/v1/` — this plugin never prepends a mount or a `data/`
-segment itself. As in 1.5.5, the URL is normalised like any http(s) URL: `\` is `/`, `.` segments are dropped and `..` pops the segment before it (never above the root). A blank `path`, and any setting other than `path` and
+segment itself. As in 1.5.5, the URL is normalised like any http(s) URL: `\` is `/`, `.` segments are dropped and `..` pops the segment before it. A `path` that would leave `{addr}/v1/` is refused INVALID, so the token never goes to anything else on that host. A blank `path`, and any setting other than `path` and
 `field`, is refused INVALID.
 
 A 404 (no secret at that path), a 403 (bad token / missing Vault
@@ -115,7 +116,7 @@ the fields a secret holds), the token or the material.
 
 ## Differences from 1.5.5
 
-Vault replies are parsed without allocating trees for unrelated fields. This bounds memory amplification from hostile replies while preserving selected values, including JSON rendering of non-string fields. The shared credential SDK holds the token as `Cred`, sends it through sealed request fields, and keeps response bodies and selected values as opaque `Held` material through the final host write. The same guarded JSON engine reads credential settings. Owned string and rendering buffers wipe on release and growth. Official serde_json still owns numeric-token scratch; this change does not claim that upstream parser scratch is globally wiped. Response parse errors expose only a class and position, never response values or sibling field names.
+Vault replies are parsed without allocating trees for unrelated fields. This bounds memory amplification from hostile replies while preserving selected values, including JSON rendering of non-string fields. The token and selected values are held in wiped `SecureVec` buffers; the token is sent only as the read's `X-Vault-Token` header, and a selected value is written straight into the reply. The same guarded JSON reader reads the settings. Owned string and rendering buffers wipe on release and growth. The upstream JSON parser (sonic-rs) still owns numeric-token scratch; this change does not claim that upstream parser scratch is globally wiped. Response parse errors expose only a class and position, never response values or sibling field names.
 
 For a pre-1.6 configuration with an inline `token`, the plugin's migration entry asks the host to extract the exact credential bytes to a private file and replace the value with a file secret reference. Structured references remain unchanged. The migration report never prints the token, and runtime token handling remains reference-only.
 

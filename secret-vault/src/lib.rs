@@ -26,8 +26,9 @@
 //! The plugin opens no socket and holds no timer, cache, retry or redaction. Custody caches, retries and scrubs;
 //! TLS, redirects (never followed), the call timeout (`limits.timeout_ms`) and transport security are the
 //! connector's. The token is a secret handle (`{"$secret": n}` at `/token`) resolved by a SECRET Need on each
-//! call and never held; the operator CA is a trust handle (`$trust`, `/ca_cert_pem`) the FETCH names. `check`
-//! states the one endpoint this config will FETCH (TRANSPORT-SECURITY-POLICY §5); core judges it.
+//! call and never held (only the 1.5.5 literal of a converting boot is held, wiped on drop); the operator CA is
+//! a trust handle (`$trust`, `/ca_cert_pem`) the FETCH names. `check` states the one endpoint this config will
+//! FETCH (TRANSPORT-SECURITY-POLICY §5); core judges it.
 //!
 //! ## Open is the migration (IF §47)
 //!

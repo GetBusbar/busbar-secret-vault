@@ -6,7 +6,8 @@
 //! `migrate` suite for the 1.5.5 bag (C-LIMITS' vault timeout fixture, C-LIFT's plugin arm), through the real
 //! entries and the suites' in-memory binder. Everything here is safe code.
 
-use busbar_plugin_abi::fail::refused::R_CONFIG;
+use busbar_plugin_abi::fail::failed::F_BUSY;
+use busbar_plugin_abi::fail::refused::{R_CONFIG, R_INVALID};
 use busbar_plugin_abi::records::core_cfg;
 use busbar_plugin_test::suites::{self, MigrateExpect};
 use busbar_plugin_test::FakeNeeds;
@@ -145,7 +146,13 @@ fn a_reference_that_leaves_the_vault_api_is_refused_and_makes_no_request() {
         },
         br##"{"path":"../../other-service/token-sink#api_key"}"##,
     ));
-    assert!(answer.is_err(), "a path outside {{addr}}/v1/ resolved");
+    match answer {
+        Ok(_) => panic!("a path outside {{addr}}/v1/ resolved"),
+        Err(error) => assert!(
+            matches!(error, busbar_plugin_test::PortError::Refused { code, .. } if code == R_INVALID),
+            "a path outside {{addr}}/v1/ must be REFUSED R_INVALID by the path check: {error:?}"
+        ),
+    }
     assert_eq!(
         harness.seen().len(),
         0,
@@ -204,4 +211,45 @@ fn native_resolve_preserves_escaped_and_structured_values_in_shared_custody() {
     }
     assert_eq!(harness.seen().len(), cases.len());
     harness.assert_needs_declared("native Vault shared custody");
+}
+
+#[test]
+fn a_stated_lease_and_a_retry_after_hint_reach_the_answer() {
+    use busbar_plugin_test::suites::harness::Harness;
+    use busbar_plugin_test::{call_cx, PortError};
+    use std::time::Duration;
+
+    let mut needs = FakeNeeds::new();
+    needs
+        .secret("/token", b"s.live-token")
+        .fetch(
+            "GET",
+            URL,
+            200,
+            &[],
+            br#"{"lease_duration":3600,"data":{"data":{"api_key":"sk-live"}}}"#,
+        )
+        .fetch("GET", URL, 429, &[("retry-after", &b" 7 "[..])], b"");
+    let harness = Harness::admit(&PLUGIN, needs).expect("native secret admission");
+    let port = harness
+        .open_secret("vault-facts", &operator(""))
+        .expect("native open");
+    let reference = br##"{"path":"kv/data/openai#api_key"}"##;
+
+    let leased = harness
+        .block_on(port.resolve(call_cx(Duration::from_secs(10)), reference))
+        .expect("a leased read resolves");
+    assert_eq!(leased.value.as_slice(), b"sk-live");
+    assert_eq!(leased.lease_s, Some(3600));
+
+    match harness.block_on(port.resolve(call_cx(Duration::from_secs(10)), reference)) {
+        Ok(_) => panic!("a 429 resolved"),
+        Err(error) => assert!(
+            matches!(
+                error,
+                PortError::Failed { code, retry_after_s: Some(7), .. } if code == F_BUSY
+            ),
+            "a 429 must be FAILED F_BUSY carrying Retry-After: {error:?}"
+        ),
+    }
 }
