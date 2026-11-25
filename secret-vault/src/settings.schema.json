@@ -7,7 +7,7 @@
     "addr": {
       "type": "string",
       "pattern": "\\S",
-      "description": "HTTP(S) Vault server URL with a host, no query or fragment. The plugin's check additionally validates URL syntax and the scheme."
+      "description": "HTTP(S) Vault server URL with a host (its port, or the scheme default 80 or 443 when it names none), no query or fragment. The plugin's check additionally validates URL syntax and the scheme."
     },
     "token": {
       "description": "The Vault token as core bound it: a secret handle. A plain string is the 1.5.5 literal an unstamped boot hands the plugin; it answers CORE_CFG(LIFT) for it and core replaces it with a reference.",
