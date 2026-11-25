@@ -122,6 +122,7 @@ impl Open for Vault {
         d.schema(SETTINGS_SCHEMA)
             .secret_path(TOKEN_POINTER)
             .trust_path(CA_POINTER)
+            .endpoint_path(busbar_plugin_abi::records::endpoint_purpose::FETCH, "/addr")
             .item(secret::tag::D_REF_SCHEMA, REFERENCE_SCHEMA.as_bytes());
     }
 }
