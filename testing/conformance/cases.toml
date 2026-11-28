@@ -166,3 +166,60 @@ bag = { addr = "https://vault.example:8200", token = { module = "fixture-source"
 expect = { refused = "R_CONFIG" }
 [migrate.needs]
 secrets = [{ pointer = "/token", value = "s.live-token" }]
+
+[[secret]]
+name = "an escaped value is decoded into shared custody"
+settings = { addr = "https://vault.example:8200", token = { module = "fixture-source", settings = { name = "vault-token" } } }
+known = [{ reference = { json = { path = "kv/data/escaped#api_key" } }, value = "line\n\u00e9" }]
+absent = [{ json = { path = "kv/data/busbar-suite-no-such-secret-7f3a#api_key" } }]
+
+[secret.needs]
+secrets = [{ pointer = "/token", value = "s.live-token" }]
+fetch = [
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/escaped", status = 200, body = '{"data":{"data":{"api_key":"line\n\u00e9"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/escaped", status = 200, body = '{"data":{"data":{"api_key":"line\n\u00e9"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/escaped", status = 200, body = '{"data":{"data":{"api_key":"line\n\u00e9"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/escaped", status = 200, body = '{"data":{"data":{"api_key":"line\n\u00e9"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/escaped", status = 200, body = '{"data":{"data":{"api_key":"line\n\u00e9"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/escaped", status = 200, body = '{"data":{"data":{"api_key":"line\n\u00e9"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/escaped", status = 200, body = '{"data":{"data":{"api_key":"line\n\u00e9"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/escaped", status = 200, body = '{"data":{"data":{"api_key":"line\n\u00e9"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/escaped", status = 200, body = '{"data":{"data":{"api_key":"line\n\u00e9"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/escaped", status = 200, body = '{"data":{"data":{"api_key":"line\n\u00e9"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/escaped", status = 200, body = '{"data":{"data":{"api_key":"line\n\u00e9"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/escaped", status = 200, body = '{"data":{"data":{"api_key":"line\n\u00e9"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/escaped", status = 200, body = '{"data":{"data":{"api_key":"line\n\u00e9"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/escaped", status = 200, body = '{"data":{"data":{"api_key":"line\n\u00e9"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/escaped", status = 200, body = '{"data":{"data":{"api_key":"line\n\u00e9"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/escaped", status = 200, body = '{"data":{"data":{"api_key":"line\n\u00e9"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/busbar-suite-no-such-secret-7f3a", status = 404, body = '{"errors":[]}' },
+]
+
+[[secret]]
+name = "a structured value is its compact JSON text"
+settings = { addr = "https://vault.example:8200", token = { module = "fixture-source", settings = { name = "vault-token" } } }
+known = [{ reference = { json = { path = "kv/data/structured#api_key" } }, value = '{"a":[1,true],"b":" x "}' }]
+absent = [{ json = { path = "kv/data/busbar-suite-no-such-secret-7f3a#api_key" } }]
+
+[secret.needs]
+secrets = [{ pointer = "/token", value = "s.live-token" }]
+fetch = [
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/structured", status = 200, body = '{"data":{"data":{"api_key": { "a": [1, true], "b": " x " }}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/structured", status = 200, body = '{"data":{"data":{"api_key": { "a": [1, true], "b": " x " }}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/structured", status = 200, body = '{"data":{"data":{"api_key": { "a": [1, true], "b": " x " }}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/structured", status = 200, body = '{"data":{"data":{"api_key": { "a": [1, true], "b": " x " }}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/structured", status = 200, body = '{"data":{"data":{"api_key": { "a": [1, true], "b": " x " }}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/structured", status = 200, body = '{"data":{"data":{"api_key": { "a": [1, true], "b": " x " }}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/structured", status = 200, body = '{"data":{"data":{"api_key": { "a": [1, true], "b": " x " }}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/structured", status = 200, body = '{"data":{"data":{"api_key": { "a": [1, true], "b": " x " }}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/structured", status = 200, body = '{"data":{"data":{"api_key": { "a": [1, true], "b": " x " }}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/structured", status = 200, body = '{"data":{"data":{"api_key": { "a": [1, true], "b": " x " }}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/structured", status = 200, body = '{"data":{"data":{"api_key": { "a": [1, true], "b": " x " }}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/structured", status = 200, body = '{"data":{"data":{"api_key": { "a": [1, true], "b": " x " }}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/structured", status = 200, body = '{"data":{"data":{"api_key": { "a": [1, true], "b": " x " }}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/structured", status = 200, body = '{"data":{"data":{"api_key": { "a": [1, true], "b": " x " }}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/structured", status = 200, body = '{"data":{"data":{"api_key": { "a": [1, true], "b": " x " }}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/structured", status = 200, body = '{"data":{"data":{"api_key": { "a": [1, true], "b": " x " }}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/busbar-suite-no-such-secret-7f3a", status = 404, body = '{"errors":[]}' },
+]
+
