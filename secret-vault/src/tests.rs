@@ -3,16 +3,16 @@
 
 //! The plugin's own logic, over bytes: the reference grammar, the request URL, the judging of a FETCH answer, the
 //! bag conversion and the two schemas. Everything that needs the host (a Need, `open`, `settled` on the wire, the
-//! secret suite) is driven through `busbar-plugin-test` from `secret-vault-plugin/tests`.
+//! secret suite) is driven by the conformance runner from `testing/conformance/cases.toml`.
 
-use busbar_plugin_abi::fail::{
+use busbar_plugin_sdk::fail::{
     fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S},
     failed::{F_BUSY, F_INTERNAL, F_LIMIT, F_PROTOCOL, F_UPSTREAM},
     refused::{R_DENIED, R_INVALID, R_NOT_FOUND},
     Fail,
 };
-use busbar_plugin_abi::records::{core_cfg, tag, Reply, Writer as _};
-use busbar_plugin_abi::types::Status;
+use busbar_plugin_sdk::records::{core_cfg, tag, Reply, Writer as _};
+use busbar_plugin_sdk::types::Status;
 
 use crate::judge::{judge, lease_s, MAX_RESPONSE_BYTES};
 use crate::migrate::{self, TokenSource};
@@ -438,11 +438,11 @@ fn the_body_cap_refuses_over_and_accepts_at_the_cap() {
 
 #[test]
 fn a_need_that_did_not_answer_keeps_its_class_and_names_what_failed() {
-    use busbar_plugin_abi::fail::{
+    use busbar_plugin_sdk::fail::{
         failed::{F_TIMEOUT, F_UNAVAILABLE},
         refused::R_CONFIG,
     };
-    use busbar_plugin_abi::need::need::NeedErr;
+    use busbar_plugin_sdk::need::need::NeedErr;
 
     // The FETCH to Vault: the request URL is named.
     refused(&crate::transport_fail(URL, NeedErr::Denied), R_DENIED);
@@ -474,7 +474,7 @@ fn a_need_that_did_not_answer_keeps_its_class_and_names_what_failed() {
 
 #[test]
 fn only_token_material_that_can_be_a_header_is_sent() {
-    use busbar_plugin_abi::fail::refused::R_CONFIG;
+    use busbar_plugin_sdk::fail::refused::R_CONFIG;
     for good in [&b"s.live-token"[..], b"a\tb", b"~", b"\x80\xff"] {
         assert!(crate::sendable(good).is_ok(), "{good:?}");
     }
@@ -524,7 +524,7 @@ fn a_current_bag_answers_nothing_to_write() {
     assert!(read.settled.is_none());
     assert_eq!(read.base, "https://vault.example:8200");
     assert!(matches!(read.token, TokenSource::Handle(h) if h.0 == 1));
-    assert_eq!(read.trust, busbar_plugin_abi::need::TrustHandle::NONE);
+    assert_eq!(read.trust, busbar_plugin_sdk::need::TrustHandle::NONE);
     for with_ca in [
         r#"{"addr":"https://v:8200","token":{"$secret":2},"ca_cert_pem":{"$trust":3}}"#,
         r#"{"addr":"https://v:8200","token":{"$secret":2},"ca_cert_pem":null}"#,
@@ -800,4 +800,18 @@ fn a_nested_lease_duration_is_not_the_reads_lease() {
     // states nothing about custody.
     let body = r#"{"data":{"lease_duration":60,"data":{"lease_duration":"120","k":"v"}}}"#;
     assert_eq!(lease_s(body.as_bytes()), None);
+}
+
+#[test]
+fn a_retry_after_header_is_the_hint_in_seconds_by_any_case_and_trimmed() {
+    let headers: [(&str, &[u8]); 2] = [("X-Other", b"1"), ("Retry-After", b" 7 ")];
+    assert_eq!(crate::retry_after_s(&headers), Some(7));
+    let lower: [(&str, &[u8]); 1] = [("retry-after", b"30")];
+    assert_eq!(crate::retry_after_s(&lower), Some(30));
+    for bad in [&b"soon"[..], b"-1", b"1.5", b"", b"\xff"] {
+        let headers: [(&str, &[u8]); 1] = [("Retry-After", bad)];
+        assert_eq!(crate::retry_after_s(&headers), None, "{bad:?}");
+    }
+    let none: [(&str, &[u8]); 0] = [];
+    assert_eq!(crate::retry_after_s(&none), None);
 }

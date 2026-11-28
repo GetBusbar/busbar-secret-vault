@@ -15,7 +15,7 @@
 use std::fmt;
 use std::marker::PhantomData;
 
-use busbar_plugin_abi::fail::{failed::F_INTERNAL, refused::R_INVALID, Fail};
+use busbar_plugin_sdk::fail::{failed::F_INTERNAL, refused::R_INVALID, Fail};
 use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 

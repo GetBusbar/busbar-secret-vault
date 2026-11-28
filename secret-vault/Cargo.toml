@@ -15,7 +15,7 @@ crate-type = ["rlib"]
 
 [dependencies]
 # The ONE busbar crate a plugin names (rule 1a), pinned by git rev to `.busbar-ref`.
-busbar-plugin-abi = { workspace = true }
+busbar-plugin-sdk = { workspace = true }
 serde = { workspace = true }
 # The sanctioned config and response parser (AGREED 223): the bag, the reference, the KV v2 body.
 sonic-rs = { workspace = true }
@@ -26,7 +26,6 @@ http = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]
-busbar-plugin-test = { workspace = true }
 # The settings schema is checked against the shapes the plugin accepts (dev-only, never in the closure).
 jsonschema = { workspace = true }
 serde_json = { workspace = true }

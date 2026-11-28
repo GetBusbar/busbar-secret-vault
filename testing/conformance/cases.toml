@@ -1,0 +1,168 @@
+# SPDX-License-Identifier: Apache-2.0
+# The Vault plugin's conformance data (busbar.conformance.cases/1), run by `busbar-plugin-conformance` against the
+# built image in CI. Converted from secret-vault-plugin/tests/{suites,url_credential}.rs (see the MR inventory).
+format = "busbar.conformance.cases/1"
+kind = "secret"
+timeout_s = 300
+
+[image]
+former_names = ["vault", "busbar-hashicorp-vault"]
+
+[[open]]
+name = "an addr the url crate would misread is refused as config: https://canary/en@vault.example:8200"
+settings = { addr = "https://canary/en@vault.example:8200", token = { module = "fixture-source", settings = { name = "vault-token" } } }
+expect = "config"
+code = "R_CONFIG"
+text = "`addr`"
+[open.needs]
+secrets = [{ pointer = "/token", value = "s.live-token" }]
+
+[[open]]
+name = "an addr the url crate would misread is refused as config: https://canary:pa/ss@vault.example:8200"
+settings = { addr = "https://canary:pa/ss@vault.example:8200", token = { module = "fixture-source", settings = { name = "vault-token" } } }
+expect = "config"
+code = "R_CONFIG"
+text = "`addr`"
+[open.needs]
+secrets = [{ pointer = "/token", value = "s.live-token" }]
+
+[[open]]
+name = "an addr the url crate would misread is refused as config: https://canary?x@vault.example:8200"
+settings = { addr = "https://canary?x@vault.example:8200", token = { module = "fixture-source", settings = { name = "vault-token" } } }
+expect = "config"
+code = "R_CONFIG"
+text = "`addr`"
+[open.needs]
+secrets = [{ pointer = "/token", value = "s.live-token" }]
+
+[[open]]
+name = "an addr the url crate would misread is refused as config: https://canary#x@vault.example:8200"
+settings = { addr = "https://canary#x@vault.example:8200", token = { module = "fixture-source", settings = { name = "vault-token" } } }
+expect = "config"
+code = "R_CONFIG"
+text = "`addr`"
+[open.needs]
+secrets = [{ pointer = "/token", value = "s.live-token" }]
+
+[[open]]
+name = "an addr the url crate would misread is refused as config: https://canary%2Fen@vault.example:8200"
+settings = { addr = "https://canary%2Fen@vault.example:8200", token = { module = "fixture-source", settings = { name = "vault-token" } } }
+expect = "config"
+code = "R_CONFIG"
+text = "`addr`"
+[open.needs]
+secrets = [{ pointer = "/token", value = "s.live-token" }]
+
+[[secret]]
+name = "the secret suite resolves a reference through fetch"
+settings = { addr = "https://vault.example:8200", token = { module = "fixture-source", settings = { name = "vault-token" } } }
+known = [{ reference = { json = { path = "kv/data/openai#api_key" } }, value = "sk-live" }]
+absent = [{ json = { path = "kv/data/busbar-suite-no-such-secret-7f3a#api_key" } }]
+[secret.needs]
+secrets = [{ pointer = "/token", value = "s.live-token" }]
+fetch = [
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/busbar-suite-no-such-secret-7f3a", status = 404, body = '{"errors":[]}' },
+]
+
+[[secret]]
+name = "the secret suite resolves the two-key form"
+settings = { addr = "https://vault.example:8200", token = { module = "fixture-source", settings = { name = "vault-token" } } }
+known = [{ reference = { json = { path = "kv/data/openai", field = "api_key" } }, value = "sk-live" }]
+absent = [{ json = { path = "kv/data/busbar-suite-no-such-secret-7f3a#api_key" } }]
+[secret.needs]
+secrets = [{ pointer = "/token", value = "s.live-token" }]
+fetch = [
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/busbar-suite-no-such-secret-7f3a", status = 404, body = '{"errors":[]}' },
+]
+
+# Shared custody: a header value of the answer is registered for scrubbing, and escaped / structured values survive.
+[[secret]]
+name = "a scrubbing custody resolves the value and the answer's private header"
+settings = { addr = "https://vault.example:8200", token = { module = "fixture-source", settings = { name = "vault-token" } } }
+known = [{ reference = { json = { path = "kv/data/openai#api_key" } }, value = "sk-live" }]
+absent = [{ json = { path = "kv/data/busbar-suite-no-such-secret-7f3a#api_key" } }]
+[secret.needs]
+scrubbing = true
+secrets = [{ pointer = "/token", value = "s.native-custody-token" }]
+fetch = [
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, headers = [["X-Private-Value", "header-custody"]], body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, headers = [["X-Private-Value", "header-custody"]], body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, headers = [["X-Private-Value", "header-custody"]], body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, headers = [["X-Private-Value", "header-custody"]], body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, headers = [["X-Private-Value", "header-custody"]], body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, headers = [["X-Private-Value", "header-custody"]], body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, headers = [["X-Private-Value", "header-custody"]], body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, headers = [["X-Private-Value", "header-custody"]], body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, headers = [["X-Private-Value", "header-custody"]], body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, headers = [["X-Private-Value", "header-custody"]], body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, headers = [["X-Private-Value", "header-custody"]], body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, headers = [["X-Private-Value", "header-custody"]], body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, headers = [["X-Private-Value", "header-custody"]], body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, headers = [["X-Private-Value", "header-custody"]], body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, headers = [["X-Private-Value", "header-custody"]], body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/openai", status = 200, headers = [["X-Private-Value", "header-custody"]], body = '{"data":{"data":{"api_key":"sk-live","other":"x"},"metadata":{"version":1}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/busbar-suite-no-such-secret-7f3a", status = 404, body = '{"errors":[]}' },
+]
+
+[[migrate]]
+name = "a 1.5.5 timeout moves to limits and leaves the bag"
+bag = { addr = "https://vault.example:8200", token = { module = "fixture-source", settings = { name = "vault-token" } }, timeout_secs = 10 }
+[migrate.expect.settled]
+config = { addr = "https://vault.example:8200", token = { module = "fixture-source", settings = { name = "vault-token" } } }
+core_cfg = [{ section = 4, name = "", value = '{"timeout_ms":10000}' }]
+[migrate.needs]
+secrets = [{ pointer = "/token", value = "s.live-token" }]
+
+[[migrate]]
+name = "a 1.5.5 literal token answers lift and stays at its slot"
+bag = '{"addr":"https://vault.example:8200","token":"s.1.5.5-inline"}'
+[migrate.expect.settled]
+config = '{"addr":"https://vault.example:8200","token":"s.1.5.5-inline"}'
+core_cfg = [{ section = 7, name = "", value = '"/token"' }]
+
+[[migrate]]
+name = "a current bag settles nothing"
+bag = { addr = "https://vault.example:8200", token = { module = "fixture-source", settings = { name = "vault-token" } } }
+[migrate.expect.settled]
+core_cfg = []
+[migrate.needs]
+secrets = [{ pointer = "/token", value = "s.live-token" }]
+
+[[migrate]]
+name = "a bag that could never serve is refused config"
+bag = { addr = "https://vault.example:8200", token = { module = "fixture-source", settings = { name = "vault-token" } }, timeout_secs = 0 }
+expect = { refused = "R_CONFIG" }
+[migrate.needs]
+secrets = [{ pointer = "/token", value = "s.live-token" }]
