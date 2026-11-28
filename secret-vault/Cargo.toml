@@ -26,11 +26,12 @@ http = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]
-# The allocation watch (`ffi::test_watch`) the Q24 wipe proofs run under; dev-only, never in the image.
-busbar-plugin-sdk = { workspace = true, features = ["test-support"] }
 # The settings schema is checked against the shapes the plugin accepts (dev-only, never in the closure).
 jsonschema = { workspace = true }
 serde_json = { workspace = true }
+
+[target.'cfg(not(target_env = "msvc"))'.dev-dependencies]
+tikv-jemallocator = { workspace = true }
 
 [lints]
 workspace = true
