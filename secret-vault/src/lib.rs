@@ -51,20 +51,20 @@ mod reference;
 #[cfg(test)]
 mod tests;
 
-use busbar_plugin_abi::fail::{
+use busbar_plugin_sdk::fail::{
     failed::{F_LIMIT, F_TIMEOUT, F_UNAVAILABLE},
     refused::{R_CONFIG, R_DENIED},
     Fail,
 };
-use busbar_plugin_abi::need::need::{self as step, Fetch, NeedErr};
-use busbar_plugin_abi::need::{egress, ChainBytes, TrustHandle};
-use busbar_plugin_abi::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_abi::records::{tag, Full, Out, Records, Reply, Writer as _};
-use busbar_plugin_abi::{secret, Secret};
+use busbar_plugin_sdk::need::need::{self as step, Fetch, NeedErr};
+use busbar_plugin_sdk::need::{egress, ChainBytes, TrustHandle};
+use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
+use busbar_plugin_sdk::records::{tag, Full, Out, Records, Reply, Writer as _};
+use busbar_plugin_sdk::{secret, Secret};
 
 use migrate::{Settled, TokenSource, CA_POINTER, TOKEN_POINTER};
 
-busbar_plugin_abi::plugin!(Secret, Vault, former_names: "vault,busbar-hashicorp-vault");
+busbar_plugin_sdk::plugin!(Secret, Vault, former_names: "vault,busbar-hashicorp-vault");
 
 /// The JSON Schema of the bag (IF §7.2 D_SCHEMA): every shape `check` and `open` accept, current and older.
 const SETTINGS_SCHEMA: &str = include_str!("settings.schema.json");
@@ -86,7 +86,7 @@ pub struct Vault {
 
 impl Open for Vault {
     async fn open(
-        _h: &'static busbar_plugin_abi::host::Host,
+        _h: &'static busbar_plugin_sdk::host::Host,
         config: ChainBytes,
     ) -> Result<Self, Fail> {
         let read = config
@@ -105,7 +105,7 @@ impl Open for Vault {
     }
 
     fn check(
-        _h: &busbar_plugin_abi::host::Host,
+        _h: &busbar_plugin_sdk::host::Host,
         config: &[u8],
         ends: &mut Endpoints<'_>,
     ) -> Result<(), Fail> {
@@ -122,7 +122,7 @@ impl Open for Vault {
         d.schema(SETTINGS_SCHEMA)
             .secret_path(TOKEN_POINTER)
             .trust_path(CA_POINTER)
-            .endpoint_path(busbar_plugin_abi::records::endpoint_purpose::FETCH, "/addr")
+            .endpoint_path(busbar_plugin_sdk::records::endpoint_purpose::FETCH, "/addr")
             .item(secret::tag::D_REF_SCHEMA, REFERENCE_SCHEMA.as_bytes());
     }
 }
@@ -130,7 +130,7 @@ impl Open for Vault {
 impl Secret for Vault {
     async fn resolve(
         &self,
-        _h: &'static busbar_plugin_abi::host::Host,
+        _h: &'static busbar_plugin_sdk::host::Host,
         request: ChainBytes,
     ) -> Result<Reply, Fail> {
         let selection = request.with(|request| reference::parse(settings(request)))?;
@@ -159,11 +159,7 @@ impl Secret for Vault {
         .await
         .map_err(|e| transport_fail(&url, e))?;
         let retry_after = if fetched.status == http::StatusCode::TOO_MANY_REQUESTS.as_u16() {
-            fetched
-                .headers
-                .iter()
-                .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))
-                .and_then(|(_, value)| std::str::from_utf8(value).ok()?.trim().parse::<u64>().ok())
+            retry_after_s(&fetched.headers)
         } else {
             None
         };
@@ -262,4 +258,19 @@ fn transport_fail(url: &str, error: NeedErr) -> Fail {
         other => return Fail::from(other),
     };
     Fail::failed_because(code, format!("request to Vault ({url}) failed: {why}"))
+}
+
+/// The `Retry-After` a 429 states, in whole seconds: the header by any case, its value trimmed; anything that is not
+/// a whole number of seconds is no hint.
+fn retry_after_s<N: AsRef<str>, V: AsRef<[u8]>>(headers: &[(N, V)]) -> Option<u64> {
+    headers
+        .iter()
+        .find(|(name, _)| name.as_ref().eq_ignore_ascii_case("retry-after"))
+        .and_then(|(_, value)| {
+            std::str::from_utf8(value.as_ref())
+                .ok()?
+                .trim()
+                .parse::<u64>()
+                .ok()
+        })
 }

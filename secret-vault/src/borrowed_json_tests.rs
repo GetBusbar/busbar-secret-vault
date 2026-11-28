@@ -2,15 +2,15 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Freeze the existing typed migration and checked-skip response contracts separately.
-//! Functional fixtures use public synthetic text; Q24 constructs its canaries only in guarded storage.
+//! Functional fixtures use public synthetic text; The Q24 wipe-proof tests moved out with busbar-plugin-test (see the MR inventory).
 
 use crate::{judge, migrate};
-use busbar_plugin_abi::fail::{
+use busbar_plugin_sdk::fail::{
     failed::F_PROTOCOL,
     refused::{R_INVALID, R_NOT_FOUND},
 };
-use busbar_plugin_abi::secure::SecureVec;
-use busbar_plugin_abi::types::Status;
+use busbar_plugin_sdk::secure::SecureVec;
+use busbar_plugin_sdk::types::Status;
 use sonic_rs::JsonValueTrait as _;
 
 /// An answer's class: its status and its code. A code alone does not tell them apart (R_NOT_FOUND and F_PROTOCOL
@@ -24,7 +24,7 @@ const PROTOCOL: Class = (Status::FAILED, F_PROTOCOL);
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
-fn extract(body: &[u8]) -> Result<SecureVec, busbar_plugin_abi::fail::Fail> {
+fn extract(body: &[u8]) -> Result<SecureVec, busbar_plugin_sdk::fail::Fail> {
     judge::judge(
         "kv/data/test",
         "key",
@@ -223,146 +223,4 @@ fn canonical_migration_decodes_then_serializes_every_string_escape() {
         "{\"addr\":\"https://v\",\"token\":\"a\\\"\\\\/\\b\\f\\n\\r\\t\\u0000\u{7f}é🚀\"}"
             .as_bytes()
     );
-}
-
-#[cfg(target_os = "linux")]
-mod q24 {
-    use super::*;
-    use busbar_plugin_test::canary_scan::{WipeProof, CANARY_LEN, OFFSET, PAYLOAD_LEN};
-
-    fn document(proof: &WipeProof, escaped: bool, prefix: &[u8], suffix: &[u8]) -> SecureVec {
-        let mut value = SecureVec::zeroed(PAYLOAD_LEN);
-        value.fill(b'P');
-        proof.write_canary(&mut value[OFFSET..OFFSET + CANARY_LEN]);
-        let mut body = SecureVec::new();
-        body.extend_from_slice(prefix);
-        for &byte in value.iter() {
-            if escaped {
-                const HEX: &[u8; 16] = b"0123456789abcdef";
-                body.extend_from_slice(br"\u00");
-                body.extend_from_slice(&[HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 15)]]);
-            } else {
-                body.extend_from_slice(&[byte]);
-            }
-        }
-        body.extend_from_slice(suffix);
-        body
-    }
-
-    #[test]
-    fn migration_success_releases_decoded_and_canonical_literal_copies() {
-        for escaped in [false, true] {
-            let proof = WipeProof::new_text();
-            {
-                let input = document(
-                    &proof,
-                    escaped,
-                    br#"{"addr":"https://v","token":""#,
-                    br#"","timeout_secs":3}"#,
-                );
-                let read = migrate::read(&input).unwrap();
-                let migrate::TokenSource::Literal(token) = &read.token else {
-                    panic!("literal expected")
-                };
-                assert_eq!(token.len(), PAYLOAD_LEN);
-                std::hint::black_box(read.settled.as_ref().unwrap().config.as_slice());
-            }
-            proof.assert_absent("Vault migration decoded token and canonical JSON drop");
-        }
-    }
-
-    #[test]
-    fn migration_late_failures_keep_only_sanitized_errors_alive() {
-        for suffix in [
-            br#""}"#.as_slice(),
-            br#"","addr":"https://v","timeout_secs":"wrong"}"#,
-            br#"","addr":"https://v","token":"duplicate"}"#,
-            br#"","addr":"https://v","unknown":"bad\q"}"#,
-            br#"","addr":"https://v"} trailing"#,
-        ] {
-            let proof = WipeProof::new_text();
-            let error = {
-                let input = document(&proof, true, br#"{"token":""#, suffix);
-                migrate::read(&input).err().expect("late migration refusal")
-            };
-            std::hint::black_box(error.as_str());
-            proof.assert_absent("Vault incomplete bag with retained error");
-        }
-    }
-
-    #[test]
-    fn response_success_releases_escaped_selected_values_and_compacted_objects() {
-        for (prefix, suffix) in [
-            (
-                br#"{"data":{"data":{"key":""#.as_slice(),
-                br#""}}}"#.as_slice(),
-            ),
-            (
-                br#"{"data":{"data":{"key":{"nested":""#.as_slice(),
-                br#""}}}}"#.as_slice(),
-            ),
-        ] {
-            for escaped in [false, true] {
-                let proof = WipeProof::new_text();
-                {
-                    let input = document(&proof, escaped, prefix, suffix);
-                    let result = extract(&input).unwrap();
-                    std::hint::black_box(result.as_slice());
-                }
-                proof.assert_absent("Vault selected string or compact object drop");
-            }
-        }
-    }
-
-    #[test]
-    fn response_late_syntax_failure_keeps_only_sanitized_errors_alive() {
-        for suffix in [
-            br#""}},"unknown":"bad\q"}"#.as_slice(),
-            br#""}},"unknown":tru}"#,
-            br#""}},"unknown":[1,]}"#,
-        ] {
-            let proof = WipeProof::new_text();
-            let error = {
-                let input = document(&proof, false, br#"{"data":{"data":{"key":""#, suffix);
-                extract(&input).unwrap_err()
-            };
-            assert_eq!(error.code(), F_PROTOCOL);
-            std::hint::black_box(error.text());
-            proof.assert_absent("Vault late JSON failure with retained error");
-        }
-    }
-
-    #[test]
-    fn unwind_after_real_migration_and_extraction_drops_all_owners() {
-        for migration in [false, true] {
-            let proof = WipeProof::new_text();
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                if migration {
-                    let input =
-                        document(&proof, true, br#"{"addr":"https://v","token":""#, br#""}"#);
-                    let read = migrate::read(&input).unwrap();
-                    std::hint::black_box(&read);
-                    panic!("static Vault unwind probe");
-                } else {
-                    let input = document(&proof, true, br#"{"data":{"data":{"key":""#, br#""}}}"#);
-                    let value = extract(&input).unwrap();
-                    std::hint::black_box(value.as_slice());
-                    panic!("static Vault unwind probe");
-                }
-            }));
-            assert!(result.is_err());
-            proof.assert_absent("Vault real consumer unwind");
-        }
-    }
-
-    #[test]
-    fn scanner_detects_an_unwiped_copy_from_the_real_selected_value() {
-        let proof = WipeProof::new_text();
-        let unwiped = {
-            let input = document(&proof, true, br#"{"data":{"data":{"key":""#, br#""}}}"#);
-            extract(&input).unwrap().as_slice().to_vec()
-        };
-        drop(std::hint::black_box(unwiped));
-        assert!(proof.canary_copies("Vault unwiped final-value negative control") > 0);
-    }
 }

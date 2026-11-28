@@ -13,5 +13,5 @@ pub use busbar_secret_vault::PLUGIN;
 /// image carries (UNSAFE-MIN r3.1); it lives in the SDK macro, whose expansion rustc does not count against this
 /// crate's `forbid(unsafe_code)`, so this crate writes none and needs no exemption (LR-168).
 mod exported {
-    busbar_plugin_abi::export!(busbar_secret_vault::PLUGIN);
+    busbar_plugin_sdk::export!(busbar_secret_vault::PLUGIN);
 }

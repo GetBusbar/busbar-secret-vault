@@ -20,9 +20,9 @@
 
 use std::fmt;
 
-use busbar_plugin_abi::need::{SecretHandle, TrustHandle};
-use busbar_plugin_abi::records::{core_cfg, settled as answer, Full, Out};
-use busbar_plugin_abi::secure::SecureVec;
+use busbar_plugin_sdk::need::{SecretHandle, TrustHandle};
+use busbar_plugin_sdk::records::{core_cfg, settled as answer, Full, Out};
+use busbar_plugin_sdk::secure::SecureVec;
 use serde::de::{self, MapAccess, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
