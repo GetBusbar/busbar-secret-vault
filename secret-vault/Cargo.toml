@@ -14,8 +14,10 @@ license = "Apache-2.0"
 crate-type = ["rlib"]
 
 [dependencies]
-# The ONE busbar crate a plugin names (rule 1a), pinned by git rev to `.busbar-ref`.
-busbar-plugin-sdk = { workspace = true }
+# The ONE busbar crate a plugin names (rule 1a), pinned by git rev to `.busbar-ref`. Feature `json`: the sdk's
+# JSON seam (DEP-3), which also makes heal render core's [patch.crates-io] sonic-rs fork row; the borrowed decode
+# into a wiped buffer (`from_slice_borrowed`) and the guarded writer (`to_writer_io`) are that fork's.
+busbar-plugin-sdk = { workspace = true, features = ["json"] }
 serde = { workspace = true }
 # The sanctioned config and response parser (AGREED 223): the bag, the reference, the KV v2 body.
 sonic-rs = { workspace = true }
