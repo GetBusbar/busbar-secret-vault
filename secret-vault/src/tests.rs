@@ -11,7 +11,7 @@ use busbar_plugin_sdk::fail::{
     refused::{R_DENIED, R_INVALID, R_NOT_FOUND},
     Fail,
 };
-use busbar_plugin_sdk::records::{core_cfg, tag, Reply, Writer as _};
+use busbar_plugin_sdk::typed::CoreSection;
 use busbar_plugin_sdk::types::Status;
 
 use crate::judge::{judge, lease_s, MAX_RESPONSE_BYTES};
@@ -69,23 +69,11 @@ fn values_that_need_no_transformation_are_lent_from_the_body() {
 // ---- the request ----
 
 #[test]
-fn the_reference_is_the_body_of_the_requests_config_record() {
+fn the_reference_is_the_settings_object_and_no_settings_is_refused() {
     const REFERENCE: &[u8] = br##"{"path":"kv/data/openai#api_key"}"##;
-    let mut request = Reply::new();
-    request.put(tag::CONFIG, REFERENCE).unwrap();
-    assert_eq!(crate::settings(request.as_bytes()), REFERENCE);
-    let selection = reference::parse(crate::settings(request.as_bytes())).unwrap();
+    let selection = reference::parse(REFERENCE).unwrap();
     assert_eq!(selection.parts(), ("kv/data/openai", "api_key"));
-    // No CONFIG record first is no settings at all, which is refused.
-    let mut other = Reply::new();
-    other.put(tag::TEXT, REFERENCE).unwrap();
-    for request in [other.as_bytes(), REFERENCE, b""] {
-        assert!(crate::settings(request).is_empty());
-        refused(
-            &reference::parse(crate::settings(request)).unwrap_err(),
-            R_INVALID,
-        );
-    }
+    refused(&reference::parse(b"").unwrap_err(), R_INVALID);
 }
 
 // ---- the reference ----
@@ -553,7 +541,7 @@ fn timeout_secs_leaves_the_bag_for_limits_timeout_ms() {
         serde_json::json!({"addr":"https://v:8200","token":{"$secret":1}})
     );
     assert_eq!(settled.core_cfg.len(), 1);
-    assert_eq!(settled.core_cfg[0].0, core_cfg::LIMITS);
+    assert_eq!(settled.core_cfg[0].0, CoreSection::Limits);
     assert_eq!(
         parsed(&settled.core_cfg[0].1),
         serde_json::json!({"timeout_ms": 10_000})
@@ -596,7 +584,7 @@ fn a_literal_token_is_left_in_place_and_lifted_by_pointer() {
         "the literal stays at its slot for core to lift"
     );
     assert_eq!(settled.core_cfg.len(), 1);
-    assert_eq!(settled.core_cfg[0].0, core_cfg::LIFT);
+    assert_eq!(settled.core_cfg[0].0, CoreSection::Lift);
     assert_eq!(settled.core_cfg[0].1, br#""/token""#);
     assert!(!String::from_utf8_lossy(&settled.core_cfg[0].1).contains(LITERAL));
     // This boot serves on the literal.
@@ -614,8 +602,8 @@ fn the_whole_1_5_5_bag_converts_in_one_answer() {
         parsed(&settled.config),
         serde_json::json!({"addr":"https://v:8200","token":"s.x","ca_cert_pem":{"$trust":1}})
     );
-    let sections: Vec<u32> = settled.core_cfg.iter().map(|c| c.0).collect();
-    assert_eq!(sections, [core_cfg::LIMITS, core_cfg::LIFT]);
+    let sections: Vec<CoreSection> = settled.core_cfg.iter().map(|c| c.0).collect();
+    assert_eq!(sections, [CoreSection::Limits, CoreSection::Lift]);
 }
 
 #[test]

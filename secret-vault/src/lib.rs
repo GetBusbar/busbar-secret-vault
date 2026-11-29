@@ -56,15 +56,15 @@ use busbar_plugin_sdk::fail::{
     refused::{R_CONFIG, R_DENIED},
     Fail,
 };
-use busbar_plugin_sdk::need::need::{self as step, Fetch, NeedErr};
-use busbar_plugin_sdk::need::{egress, ChainBytes, TrustHandle};
-use busbar_plugin_sdk::plugin::{Describe, Endpoints, Open};
-use busbar_plugin_sdk::records::{tag, Full, Out, Records, Reply, Writer as _};
-use busbar_plugin_sdk::{secret, Secret};
+use busbar_plugin_sdk::typed::secret::{Secret, Value};
+use busbar_plugin_sdk::typed::{
+    egress, endpoint_purpose, Ctx, Describe, Endpoints, Fetch, Full, NeedErr, Plugin,
+    Settled as Sink, TrustHandle,
+};
 
 use migrate::{Settled, TokenSource, CA_POINTER, TOKEN_POINTER};
 
-busbar_plugin_sdk::plugin!(Secret, Vault, former_names: "vault,busbar-hashicorp-vault");
+busbar_plugin_sdk::typed_plugin!(Secret, Vault, former_names: "vault,busbar-hashicorp-vault");
 
 /// The JSON Schema of the bag (IF §7.2 D_SCHEMA): every shape `check` and `open` accept, current and older.
 const SETTINGS_SCHEMA: &str = include_str!("settings.schema.json");
@@ -84,14 +84,11 @@ pub struct Vault {
     settled: Option<Settled>,
 }
 
-impl Open for Vault {
-    async fn open(
-        _h: &'static busbar_plugin_sdk::host::Host,
-        config: ChainBytes,
-    ) -> Result<Self, Fail> {
-        let read = config
-            .with(migrate::read)
-            .map_err(|text| Fail::refused_because(R_CONFIG, text))?;
+impl Plugin for Vault {
+    const SCHEMA: &'static str = SETTINGS_SCHEMA;
+
+    fn open(_cx: Ctx<'_>, settings: &[u8]) -> Result<Self, Fail> {
+        let read = migrate::read(settings).map_err(|text| Fail::refused_because(R_CONFIG, text))?;
         Ok(Vault {
             api: reference::api(&read.base),
             token: read.token,
@@ -100,18 +97,14 @@ impl Open for Vault {
         })
     }
 
-    fn settled(&self, w: &mut Out<'_>) -> Result<(), Full> {
-        self.settled.as_ref().map_or(Ok(()), |s| s.write(w))
+    fn settled(&self, out: &mut Sink<'_, '_>) -> Result<(), Full> {
+        self.settled.as_ref().map_or(Ok(()), |s| s.write(out))
     }
 
-    fn check(
-        _h: &busbar_plugin_sdk::host::Host,
-        config: &[u8],
-        ends: &mut Endpoints<'_>,
-    ) -> Result<(), Fail> {
+    fn check(_cx: Ctx<'_>, settings: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
         // The endpoint is the prefix every read is built on ([`reference::api`]), as the url crate writes it, so the
         // host core judges is the host a read goes to (`http://2852039166` is read as `http://169.254.169.254`).
-        let base = migrate::read(config)
+        let base = migrate::read(settings)
             .map_err(|text| Fail::refused_because(R_CONFIG, text))?
             .base;
         ends.fetch(&reference::api(&base), egress::OPERATOR_INFRASTRUCTURE);
@@ -119,52 +112,65 @@ impl Open for Vault {
     }
 
     fn describe(d: &mut Describe<'_>) {
-        d.schema(SETTINGS_SCHEMA)
-            .secret_path(TOKEN_POINTER)
+        d.secret_path(TOKEN_POINTER)
             .trust_path(CA_POINTER)
-            .endpoint_path(busbar_plugin_sdk::records::endpoint_purpose::FETCH, "/addr")
-            .item(secret::tag::D_REF_SCHEMA, REFERENCE_SCHEMA.as_bytes());
+            .endpoint_path(endpoint_purpose::FETCH, "/addr");
     }
 }
 
 impl Secret for Vault {
-    async fn resolve(
+    /// The reference read and the URL built before any host I/O: what `fetch` needs.
+    type Pending = (reference::Selection, String);
+    const REF_SCHEMA: &'static str = REFERENCE_SCHEMA;
+
+    fn resolve(
         &self,
-        _h: &'static busbar_plugin_sdk::host::Host,
-        request: ChainBytes,
-    ) -> Result<Reply, Fail> {
-        let selection = request.with(|request| reference::parse(settings(request)))?;
+        _cx: Ctx<'_>,
+        reference: &[u8],
+        _out: &mut Value<'_>,
+    ) -> Result<Option<Self::Pending>, Fail> {
+        let selection = reference::parse(reference)?;
+        let url = reference::request_url(&self.api, selection.parts().0)?;
+        Ok(Some((selection, url)))
+    }
+
+    async fn fetch(
+        &self,
+        cx: Ctx<'static>,
+        (selection, url): Self::Pending,
+        out: &mut Value<'_>,
+    ) -> Result<(), Fail> {
         let (vault_path, field) = selection.parts();
-        let url = reference::request_url(&self.api, vault_path)?;
         // The token for this one request: custody's, by handle, or the 1.x literal of the converting boot, lent.
         let held;
         let token: &[u8] = match &self.token {
             TokenSource::Handle(handle) => {
-                held = step::secret(*handle).await.map_err(token_fail)?;
+                held = cx.need(*handle).await.map_err(token_fail)?;
                 &held
             }
             TokenSource::Literal(text) => text,
         };
         sendable(token)?;
-        let fetched = step::fetch(&Fetch {
-            method: "GET",
-            url: &url,
-            headers: &[(TOKEN_HEADER, token)],
-            body: &[],
-            max_body: judge::MAX_RESPONSE_BYTES as u64 + 1,
-            trust: self.trust,
-            cert: None,
-            egress: egress::OPERATOR_INFRASTRUCTURE,
-        })
-        .await
-        .map_err(|e| transport_fail(&url, e))?;
+        let fetched = cx
+            .need(&Fetch {
+                method: "GET",
+                url: &url,
+                headers: &[(TOKEN_HEADER, token)],
+                body: &[],
+                max_body: judge::MAX_RESPONSE_BYTES as u64 + 1,
+                trust: self.trust,
+                cert: None,
+                egress: egress::OPERATOR_INFRASTRUCTURE,
+            })
+            .await
+            .map_err(|e| transport_fail(&url, e))?;
         let retry_after = if fetched.status == http::StatusCode::TOO_MANY_REQUESTS.as_u16() {
             retry_after_s(&fetched.headers)
         } else {
             None
         };
-        // The one VALUE record, written straight from where the material lies; the Reply is sized up front (an 8
-        // byte head, the body padded to a multiple of 8), so it never grows and leaves no copy behind.
+        // The value, then the backend's one fact: the lease Vault stated for this read (secret 3.0, E.6). Core alone
+        // turns the lease into a cache TTL.
         judge::judge(
             vault_path,
             field,
@@ -172,31 +178,12 @@ impl Secret for Vault {
             fetched.status,
             retry_after,
             &fetched.body,
-            |value| -> Result<Reply, Fail> {
-                // VALUE, then the backend's one fact: the lease Vault stated for this read (secret 3.0, E.6). One
-                // FACT record is 24 bytes with its header; core alone turns the lease into a cache TTL.
-                let lease = judge::lease_s(&fetched.body);
-                let mut reply =
-                    Reply::with_capacity(value.len() + 16 + if lease.is_some() { 24 } else { 0 });
-                reply.put(secret::tag::VALUE, value)?;
-                if let Some(seconds) = lease {
-                    reply.put_fact(secret::F_LEASE_S, seconds)?;
-                }
-                Ok(reply)
+            |value| {
+                out.put(value)?;
+                judge::lease_s(&fetched.body).map_or(Ok(()), |seconds| out.lease_s(seconds))
             },
         )?
     }
-}
-
-/// The reference's `settings` object inside a resolve request: the request is one CONFIG record whose body is
-/// the object (IF §8.2, the loader's `encode_reference`), not the bare object. No leading CONFIG record is no
-/// settings at all, which [`reference::parse`] refuses (fail-closed).
-fn settings(request: &[u8]) -> &[u8] {
-    Records::new(request)
-        .next()
-        .and_then(Result::ok)
-        .filter(|rec| rec.tag == tag::CONFIG)
-        .map_or(&b""[..], |rec| rec.body)
 }
 
 /// Whether `token` can be sent as the `X-Vault-Token` header: non-empty and free of control characters (every

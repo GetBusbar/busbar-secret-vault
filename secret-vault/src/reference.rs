@@ -32,7 +32,7 @@ struct Reference {
 /// The vault path and field a reference names: the two keys as given, or a suffixed `path` kept in its decoded
 /// string, split at `separator` (the last `#`), for the lifetime of the request.
 #[derive(Debug)]
-pub(crate) enum Selection {
+pub enum Selection {
     Explicit { path: String, field: String },
     Suffix { path: String, separator: usize },
 }
