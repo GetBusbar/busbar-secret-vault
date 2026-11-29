@@ -13,6 +13,11 @@ license = "Apache-2.0"
 # here); the dropped-in cdylib is `busbar-secret-vault-plugin` (same repo), which exports it.
 crate-type = ["rlib"]
 
+[features]
+# Test-only (workspace test-only-features): the SDK host side the wire golden recorder drives this image over
+# (the plugin crate's tests/wire_golden.rs). Never in a release graph.
+golden = ["busbar-plugin-sdk/host"]
+
 [dependencies]
 # The ONE busbar crate a plugin names (rule 1a), pinned by git rev to `.busbar-ref`. Feature `json`: the sdk's
 # JSON seam (DEP-3), which also makes heal render core's [patch.crates-io] sonic-rs fork row; the borrowed decode
@@ -28,8 +33,6 @@ http = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]
-# The wire golden recorder (tests/golden) drives this image through its real entries over the host side.
-busbar-plugin-sdk = { workspace = true, features = ["host"] }
 # The settings schema is checked against the shapes the plugin accepts (dev-only, never in the closure).
 jsonschema = { workspace = true }
 serde_json = { workspace = true }
