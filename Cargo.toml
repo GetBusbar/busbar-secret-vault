@@ -155,3 +155,11 @@ ulid = "1"
 
 
 [patch.crates-io]
+# BEGIN RENDERED by `busbar-release plugin heal` from GetBusbar/busbar 914afe9fc8d8ce59e5b5e1a4f3e72a172827ec1b Cargo.toml [patch.crates-io], the rows this Cargo.lock reaches; a hand edit inside is overwritten
+# Dependency patches are effective only at the consuming workspace root.
+# Native HTTP allocation projection and serializer provenance (adopted transport cohort).
+http = { git = "https://github.com/MattJackson/http", rev = "7e71322105371bae475f8e68d86324e73f4a11c9" }
+# JSON (SERDE-NUMBERS r17 P0-P3): sonic-rs 0.5.11 plus exact numbers through foreign deserializers
+# (serde buffering, YAML) and an authenticated Value hand-off, offered upstream (cloudwego/sonic-rs).
+sonic-rs = { git = "https://github.com/MattJackson/sonic-rs", rev = "1241c129cef83686109f820825206f56ff470f67" }
+# END RENDERED by `busbar-release plugin heal`
