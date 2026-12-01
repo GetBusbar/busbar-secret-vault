@@ -12,13 +12,13 @@
 //! fields it holds. An empty or null field is refused, never resolved empty. Every read of a body wipes the
 //! stack it used on every exit, so no piece of the secret the reader spilled there outlives the read.
 
-use busbar_plugin_abi::fail::{
+use busbar_plugin_sdk::fail::{
     fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S},
     failed::{F_BUSY, F_INTERNAL, F_LIMIT, F_PROTOCOL, F_UPSTREAM},
     refused::{R_DENIED, R_INVALID, R_NOT_FOUND},
     Fail,
 };
-use busbar_plugin_abi::secure::SecureVec;
+use busbar_plugin_sdk::secure::SecureVec;
 use sonic_rs::JsonValueTrait as _;
 
 /// Upper bound on a Vault KV v2 response body: generous headroom over a handful of short fields, while bounding
