@@ -20,9 +20,9 @@
 
 use std::fmt;
 
-use busbar_plugin_abi::need::{SecretHandle, TrustHandle};
-use busbar_plugin_abi::records::{core_cfg, settled as answer, Full, Out};
-use busbar_plugin_abi::secure::SecureVec;
+use busbar_plugin_sdk::need::{SecretHandle, TrustHandle};
+use busbar_plugin_sdk::secure::SecureVec;
+use busbar_plugin_sdk::typed::{CoreSection, Full, Settled as Sink};
 use serde::de::{self, MapAccess, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -152,15 +152,15 @@ pub(crate) enum TokenSource {
 pub(crate) struct Settled {
     pub config: SecureVec,
     /// (section, value JSON), name always empty.
-    pub core_cfg: Vec<(u32, Vec<u8>)>,
+    pub core_cfg: Vec<(CoreSection, Vec<u8>)>,
 }
 
 impl Settled {
-    pub(crate) fn write(&self, w: &mut Out<'_>) -> Result<(), Full> {
-        answer::config(w, &self.config)?;
+    pub(crate) fn write(&self, w: &mut Sink<'_, '_>) -> Result<(), Full> {
+        w.config(&self.config)?;
         self.core_cfg
             .iter()
-            .try_for_each(|(section, value)| answer::core_cfg(w, *section, "", value))
+            .try_for_each(|(section, value)| w.core(*section, "", value))
     }
 }
 
@@ -243,12 +243,15 @@ fn settled(bag: &Bag<'_>) -> Result<Option<Settled>, String> {
     if let Some(secs) = bag.timeout_secs {
         let ms = secs.saturating_mul(1000).min(MAX_TIMEOUT_MS);
         core.push((
-            core_cfg::LIMITS,
+            CoreSection::Limits,
             format!("{{\"timeout_ms\":{ms}}}").into_bytes(),
         ));
     }
     if literal {
-        core.push((core_cfg::LIFT, format!("\"{TOKEN_POINTER}\"").into_bytes()));
+        core.push((
+            CoreSection::Lift,
+            format!("\"{TOKEN_POINTER}\"").into_bytes(),
+        ));
     }
     Ok(Some(Settled {
         config,

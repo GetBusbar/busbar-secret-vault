@@ -15,7 +15,7 @@
 use std::fmt;
 use std::marker::PhantomData;
 
-use busbar_plugin_abi::fail::{failed::F_INTERNAL, refused::R_INVALID, Fail};
+use busbar_plugin_sdk::fail::{failed::F_INTERNAL, refused::R_INVALID, Fail};
 use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
@@ -32,7 +32,7 @@ struct Reference {
 /// The vault path and field a reference names: the two keys as given, or a suffixed `path` kept in its decoded
 /// string, split at `separator` (the last `#`), for the lifetime of the request.
 #[derive(Debug)]
-pub(crate) enum Selection {
+pub enum Selection {
     Explicit { path: String, field: String },
     Suffix { path: String, separator: usize },
 }

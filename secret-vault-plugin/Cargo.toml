@@ -15,12 +15,11 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 # THE LOGIC, same repo: its `PLUGIN` is the header this image exports.
 busbar-secret-vault = { path = "../secret-vault" }
-busbar-plugin-abi = { workspace = true }
-
-[dev-dependencies]
-# The plugin test facade (SDK-SAFE-TEST-HOST, IF §14): the suites, FakeNeeds and R131's scan. The ONLY busbar
-# dev-dependency (rule 1b); dev-only, never in the shipped artifact.
-busbar-plugin-test = { workspace = true }
+busbar-plugin-sdk = { workspace = true }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# The wire golden recorder (tests/wire_golden.rs) drives the logic crate's image over the SDK host side.
+busbar-secret-vault = { path = "../secret-vault", features = ["golden"] }
