@@ -42,6 +42,7 @@
 //! refused, never resolved empty.
 
 #![forbid(unsafe_code)]
+#![doc(test(attr(forbid(unsafe_code))))]
 
 #[cfg(test)]
 mod borrowed_json_tests;
