@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-# The Vault plugin's conformance data (busbar.conformance.cases/1), run by `busbar-plugin-conformance` against the
-# built image in CI. Converted from secret-vault-plugin/tests/{suites,url_credential}.rs (see the MR inventory).
+# The Vault plugin's conformance data (busbar.conformance.cases/1), run by `busbar-plugin-conformance` (busbar-release's
+# runner, crate crates/busbar-release-plugin-conformance) against the built image in CI. Converted from secret-vault-plugin/tests/{suites,url_credential}.rs (see the MR inventory).
 format = "busbar.conformance.cases/1"
 kind = "secret"
 timeout_s = 300
