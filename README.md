@@ -78,7 +78,7 @@ AppRole/Kubernetes login flows are a natural future extension of
 
 | Setting | Required | Default | Notes |
 |---|---|---|---|
-| `addr` | yes | — | The Vault server address, e.g. `https://vault.internal:8200` (or `http://127.0.0.1:8200` for a local dev-mode server). It must be an `http://` or `https://` URL naming a host, with no query or fragment. Any userinfo is refused (the token is the credential), as is an `addr` with an `@` after the host, which could send the token to the wrong host. |
+| `addr` | yes | — | The Vault server address, e.g. `https://vault.internal:8200` (or `http://127.0.0.1:8200` for a local dev-mode server). It must be an `http://` or `https://` URL naming a host, with no query or fragment. Any userinfo is refused (the token is the credential), as is an `addr` with an `@` after the host, which could send the token to the wrong host. A private or loopback Vault (both examples here) is reached only through the instance's `private_reach` (see the example below); without it every read is refused with BUSBAR-5051. |
 | `token` | yes | — | The Vault token sent as `X-Vault-Token` on every read. Should be delivered as a secret reference (`{ env: VAULT_TOKEN }`), never a plaintext literal. The kernel binds it as a secret handle, and each read resolves the material through the bootstrap secret plugins (the built-in `env`/`file` forms, or another secret plugin). Material that is empty, or contains a C0 control other than TAB, or DEL, is refused when a read would send it, since it could never be sent as a header. |
 | `ca_cert_pem` | no | — | An additional trusted root CA (PEM), layered on top of the built-in public root store — for a self-hosted Vault behind a private CA. Never disables certificate validation. Core validates the PEM and binds it as a trust handle (`$trust`) that the fetch names. |
 | `timeout_secs` | no | — | The 1.5.5 HTTP timeout, in whole seconds; at least 1. `open` moves it to this instance's `limits.timeout_ms` (capped at 600000 ms) and drops it from the settings; without it, core's own call timeout applies. The host bounds every resolve by its 30 s call deadline, so a larger value cannot extend it. |
@@ -183,6 +183,7 @@ plugins:
 
 secrets:
   vault:
+    private_reach: ["https://vault.internal:8200"]   # a private Vault: its exact origin
     settings:
       addr: "https://vault.internal:8200"
       token: { env: VAULT_TOKEN }
@@ -191,6 +192,13 @@ secrets:
   <entry>:
     password: { module: vault, settings: { path: "kv/data/app#password" } }
 ```
+
+`private_reach` sits beside `settings` and belongs to core, not to the plugin. Busbar refuses
+every dial to a private, loopback or cluster address unless the instance lists that exact origin:
+`https://host[:port]`, or `http://` on loopback only. A local dev-mode server takes
+`["http://127.0.0.1:8200"]` plus the instance's `insecure_transport: { accept: plaintext, reason: "..." }`.
+A refused read logs BUSBAR-5051. See busbar's
+[configuration reference](https://github.com/GetBusbar/busbar/blob/main/docs/configuration.md) (`private_reach`).
 
 `secrets.<alias>` is keyed by the module's alias (`vault`, matching the
 signed manifest's `alias` field) and carries the module's own open-time
