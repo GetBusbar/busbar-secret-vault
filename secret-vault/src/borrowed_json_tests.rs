@@ -162,7 +162,7 @@ fn migration_typed_shape_duplicate_null_unknown_and_numeric_rules_are_retained()
         r#"{"addr":"https://v","token":{"$secret":1}}"#,
         r#"{"addr":"https://v","token":{"$secret":65535},"ca_cert_pem":null}"#,
         r#"{"addr":"https://v","token":{"$secret":1},"timeout_secs":18446744073709551615}"#,
-        r#"{"addr":"https://v","token":"a\u0062","ca_cert_pem":{"$trust":0}}"#,
+        r#"{"addr":"https://v","token":"a\u0062","ca_cert_pem":{"$trust":1}}"#,
         r#"{"addr":"https://v","to\u006ben":"a\u0062"}"#,
     ] {
         assert!(migrate::read(bag.as_bytes()).is_ok(), "{bag}");
@@ -192,6 +192,8 @@ fn migration_typed_shape_duplicate_null_unknown_and_numeric_rules_are_retained()
         r#"{"addr":"https://v","token":"value","timeout_secs":0}"#,
         r#"{"addr":"https://v","token":"value","timeout_secs":18446744073709551616}"#,
         r#"{"addr":"https://v","token":"value","ca_cert_pem":{"$trust":1,"unknown":0}}"#,
+        r#"{"addr":"https://v","token":"a\u0062","ca_cert_pem":{"$trust":0}}"#,
+        r#"{"addr":"https://v","token":"a\u0062","ca_cert_pem":{"$trust":65536}}"#,
         r#"{"addr":"https://v","token":"value"} trailing"#,
     ] {
         assert!(migrate::read(bag.as_bytes()).is_err(), "{bag}");
