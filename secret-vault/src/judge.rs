@@ -775,6 +775,11 @@ fn scan_response<'a>(body: &'a [u8], field: Option<&str>) -> Result<Scanned<'a>,
         }
     }
 
+    if let Err(err) = std::str::from_utf8(&body[..s.pos]) {
+        s.pos = err.valid_up_to();
+        return Err(s.err("invalid UTF-8 in JSON"));
+    }
+
     Ok(Scanned {
         has_data_data: st.data_state == Seen::Object && st.inner_data_state == Seen::Object,
         selected: st.selected,
@@ -824,9 +829,6 @@ fn extract<T>(
         return Err(empty_or_null("EMPTY"));
     }
     if !inner.contains(&b'\\') {
-        if std::str::from_utf8(inner).is_err() {
-            return Err(not_json(vault_path, &"invalid UTF-8 in JSON string"));
-        }
         return Ok(take(inner, scanned.lease_s));
     }
     // An escaped string is decoded into a wiped buffer the size of its JSON text (never longer than that text),

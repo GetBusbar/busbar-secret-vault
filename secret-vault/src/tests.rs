@@ -905,3 +905,41 @@ fn a_retry_after_header_is_the_hint_in_seconds_by_any_case_and_trimmed() {
     let none: [(&str, &[u8]); 0] = [];
     assert_eq!(crate::retry_after_s(&none), None);
 }
+
+#[test]
+fn invalid_utf8_in_first_json_value_is_rejected_while_trailing_bytes_are_ignored() {
+    let bad_bodies: &[&[u8]] = &[
+        b"{\"data\":{\"data\":{\"api_key\":{\"k\":\"\xff\"}}}}",
+        b"{\"data\":{\"data\":{\"api_key\":[\"\xff\"]}}}",
+        b"{\"data\":{\"data\":{\"other\":\"\xff\",\"api_key\":\"sk-live\"}}}",
+        b"{\"data\":{\"data\":{\"api_key\":\"\xff\"}}}",
+    ];
+    for body in bad_bodies {
+        let err = judge(
+            "kv/data/openai",
+            "api_key",
+            URL,
+            200,
+            None,
+            body,
+            <[u8]>::to_vec,
+        )
+        .expect_err("invalid UTF-8 inside the first JSON value must be rejected");
+        failed(&err, F_PROTOCOL);
+        assert!(err.text().contains(" at line 1 column "), "{}", err.text());
+    }
+
+    // Trailing bytes after the first complete JSON value remain ignored, even if non-UTF-8.
+    let trailing = b"{\"data\":{\"data\":{\"api_key\":\"sk-live\"}}} \xff";
+    let got = judge(
+        "kv/data/openai",
+        "api_key",
+        URL,
+        200,
+        None,
+        trailing,
+        <[u8]>::to_vec,
+    )
+    .expect("valid first JSON value with trailing bytes resolves");
+    assert_eq!(got, b"sk-live");
+}
