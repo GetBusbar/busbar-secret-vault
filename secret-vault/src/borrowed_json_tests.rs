@@ -157,6 +157,32 @@ fn compact_output_preserves_string_whitespace_and_exact_number_lexemes() {
 }
 
 #[test]
+fn compact_output_handles_escaped_quotes_and_backslashes_in_strings() {
+    let cases: [(&[u8], &[u8]); 3] = [
+        (
+            br#"{"data":{"data":{"key":[ "a \" b", "c\\", "d\\\\\" e", { "k\" \\": " \t\n\\\"" } ]}}}"#,
+            br#"["a \" b","c\\","d\\\\\" e",{"k\" \\":" \t\n\\\""}]"#,
+        ),
+        (
+            b"{\"data\":{\"data\":{\"key\":{\n\t\"slash\":\t\"end\\\\\",\r\n\t\"quote\":\t\"say \\\"hi there\\\"\"\n}}}}",
+            br#"{"slash":"end\\","quote":"say \"hi there\""}"#,
+        ),
+        (
+            br#"{"data":{"data":{"key":{"a\\":"b \" c"}}}}"#,
+            br#"{"a\\":"b \" c"}"#,
+        ),
+    ];
+    for (body, want) in cases {
+        assert_eq!(
+            extract(body).unwrap().as_slice(),
+            want,
+            "{}",
+            std::str::from_utf8(body).unwrap()
+        );
+    }
+}
+
+#[test]
 fn migration_typed_shape_duplicate_null_unknown_and_numeric_rules_are_retained() {
     for bag in [
         r#"{"addr":"https://v","token":{"$secret":1}}"#,
