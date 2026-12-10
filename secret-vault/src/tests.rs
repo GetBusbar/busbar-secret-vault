@@ -840,6 +840,40 @@ fn a_nested_lease_duration_is_not_the_reads_lease() {
 }
 
 #[test]
+fn judge_with_lease_collects_field_and_lease_in_one_pass() {
+    for body in [
+        r#"{"lease_duration":3600,"data":{"data":{"api_key":"sk-live"}}}"#,
+        r#"{"data":{"data":{"api_key":"sk-live"}},"lease_dur\u0061tion":3600}"#,
+    ] {
+        let got = crate::judge::judge_with_lease(
+            "kv/data/app",
+            "api_key",
+            "https://vault.example/v1/kv/data/app",
+            200,
+            None,
+            body.as_bytes(),
+            |value, lease| (value.to_vec(), lease),
+        )
+        .expect("resolved with lease");
+        assert_eq!(got, (b"sk-live".to_vec(), Some(3600)), "{body}");
+    }
+    let broken = br#"{"data":{"data":{"api_key":"CANARY-secret" oops"#;
+    let err = crate::judge::judge_with_lease(
+        "kv/data/app",
+        "api_key",
+        "https://vault.example/v1/kv/data/app",
+        200,
+        None,
+        broken,
+        |_, _| (),
+    )
+    .expect_err("broken json");
+    failed(&err, F_PROTOCOL);
+    assert!(err.text().contains(" at line 1 column "), "{}", err.text());
+    assert!(!err.text().contains("CANARY-secret"), "{}", err.text());
+}
+
+#[test]
 fn a_trust_handle_must_be_in_range_1_to_65535() {
     for n in [1_u32, 65_535] {
         let bag = format!(

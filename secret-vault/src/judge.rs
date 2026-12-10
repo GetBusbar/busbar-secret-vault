@@ -6,11 +6,13 @@
 //! the field. Core owns what a status means for retries and caching (IF §12.3); this module only states the
 //! backend's facts (`FACT_BACKEND_STATUS`, `FACT_RETRY_AFTER_S`) on a FAILED answer.
 //!
-//! Only `data.data.<field>` is decoded, into a wiped buffer; every other value is skipped in place and never
-//! copied. A selected string is the material; a non-string value is written as its JSON text (1.5.5 printed
-//! the value it parsed), compacted. No refusal carries the token, the material, the body or the names of the
-//! fields it holds. An empty or null field is refused, never resolved empty. Every read of a body wipes the
-//! stack it used on every exit, so no piece of the secret the reader spilled there outlives the read.
+//! One single-pass iterative scan validates the response's first JSON value, locates `data.data.<field>`, and
+//! captures the top-level `lease_duration` without heap-allocating error excerpts or key scratch. Only
+//! `data.data.<field>` is decoded, into a wiped buffer; every other value is skipped in place and never copied.
+//! A selected string is the material; a non-string value is written as its JSON text (1.5.5 printed the value
+//! it parsed), compacted. No refusal carries the token, the material, the body or the names of the fields it
+//! holds. An empty or null field is refused, never resolved empty. Every read of a body wipes the stack it used
+//! on every exit, so no piece of the secret the reader spilled there outlives the read.
 
 use busbar_plugin_sdk::fail::{
     fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S},
@@ -19,7 +21,6 @@ use busbar_plugin_sdk::fail::{
     Fail,
 };
 use busbar_plugin_sdk::secure::SecureVec;
-use sonic_rs::JsonValueTrait as _;
 
 /// Upper bound on a Vault KV v2 response body: generous headroom over a handful of short fields, while bounding
 /// the allocation against a hostile or misbehaving endpoint. The FETCH asks for one byte more, so a complete
@@ -40,6 +41,7 @@ fn status_text(status: u16) -> String {
 /// # Errors
 /// REFUSED `R_NOT_FOUND`, `R_DENIED` or `R_INVALID`; FAILED `F_BUSY`, `F_UPSTREAM`, `F_LIMIT`, `F_PROTOCOL` or
 /// `F_INTERNAL`.
+#[cfg(test)]
 pub(crate) fn judge<T>(
     vault_path: &str,
     field: &str,
@@ -48,6 +50,32 @@ pub(crate) fn judge<T>(
     retry_after_s: Option<u64>,
     body: &[u8],
     take: impl FnOnce(&[u8]) -> T,
+) -> Result<T, Fail> {
+    judge_with_lease(
+        vault_path,
+        field,
+        url,
+        status,
+        retry_after_s,
+        body,
+        |value, _| take(value),
+    )
+}
+
+/// Like [`judge`], but also supplies the top-level `lease_duration` (when positive) collected in the same
+/// guarded response parse and stack wipe.
+///
+/// # Errors
+/// REFUSED `R_NOT_FOUND`, `R_DENIED` or `R_INVALID`; FAILED `F_BUSY`, `F_UPSTREAM`, `F_LIMIT`, `F_PROTOCOL` or
+/// `F_INTERNAL`.
+pub(crate) fn judge_with_lease<T>(
+    vault_path: &str,
+    field: &str,
+    url: &str,
+    status: u16,
+    retry_after_s: Option<u64>,
+    body: &[u8],
+    take: impl FnOnce(&[u8], Option<u64>) -> T,
 ) -> Result<T, Fail> {
     if status == 404 {
         return Err(Fail::refused_because(
@@ -121,11 +149,11 @@ pub(crate) fn judge<T>(
     extract(vault_path, field, body, take)
 }
 
-/// How many 4 KiB frames [`wipe_stack`] zeroes below a read of a reply body: sonic-rs's SIMD reader spills 16-
-/// to 64-byte pieces of the body (the secret among them) into its own frames, and nothing clears a frame when
-/// it returns. The engine measured that residue within 36 KiB of the caller for a flat document in an
-/// unoptimised build and wipes 64 KiB plus 6 KiB per nesting level for its own secret JSON reads; the read
-/// here walks `data`, `data`, `<field>` (three levels; a skipped value is walked without recursion), so 82 KiB.
+/// How many 4 KiB frames [`wipe_stack`] zeroes below a read of a reply body: the response scan and escaped
+/// string decoder can spill pieces of the body (the secret among them) into their stack frames, and nothing
+/// clears a frame when it returns. The engine measured that residue within 36 KiB of the caller for a flat
+/// document in an unoptimised build and wipes 64 KiB plus 6 KiB per nesting level for its own secret JSON
+/// reads; the read here walks `data`, `data`, `<field>` (three levels; container nesting is iterative), so 82 KiB.
 const STACK_WIPE_FRAMES: usize = 21;
 
 /// Wipes the stack below its owner when it drops: on a return, on a refusal and on an unwind alike.
@@ -159,42 +187,617 @@ fn not_kv2(vault_path: &str) -> Fail {
     )
 }
 
+/// Formats only static parser metadata (classification and 1-based position), never an input excerpt.
 fn not_json(vault_path: &str, cause: &impl std::fmt::Display) -> Fail {
     Fail::failed_because(
         F_PROTOCOL,
-        format!(
-            "Vault response for path {vault_path:?} is not valid JSON: {}",
-            crate::reference::plain(cause)
-        ),
+        format!("Vault response for path {vault_path:?} is not valid JSON: {cause}"),
     )
 }
 
-/// `data.data.<field>` of the KV v2 body, lent to `take`.
+/// Static parser error metadata: carries only a fixed reason and 1-based line/column, never response bytes.
+#[derive(Clone, Copy, Debug)]
+struct ScanError {
+    reason: &'static str,
+    line: usize,
+    column: usize,
+}
+
+impl std::fmt::Display for ScanError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} at line {} column {}",
+            self.reason, self.line, self.column
+        )
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ValueKind {
+    Null,
+    Bool,
+    Number,
+    String,
+    Array,
+    Object,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Seen {
+    Absent,
+    NonObject,
+    Object,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    None,
+    RootData,
+    RootLease,
+    InnerData,
+    Field,
+}
+
+impl Slot {
+    fn take(&mut self) -> Self {
+        std::mem::replace(self, Self::None)
+    }
+}
+
+/// Inline bit-stack of open JSON containers (`true` = object, `false` = array). Stores up to 2,048 levels
+/// on the stack with zero heap allocations and only container-kind bits if deeper nesting overflows.
+struct BitStack {
+    inline: [u64; 32],
+    overflow: Vec<u64>,
+    depth: usize,
+}
+
+impl BitStack {
+    const INLINE_BITS: usize = 32 * 64;
+
+    fn new() -> Self {
+        Self {
+            inline: [0; 32],
+            overflow: Vec::new(),
+            depth: 0,
+        }
+    }
+
+    fn push(&mut self, is_object: bool) {
+        let idx = self.depth;
+        let bit = 1_u64 << (idx & 63);
+        if idx < Self::INLINE_BITS {
+            let word = &mut self.inline[idx >> 6];
+            if is_object {
+                *word |= bit;
+            } else {
+                *word &= !bit;
+            }
+        } else {
+            let off = (idx - Self::INLINE_BITS) >> 6;
+            if off >= self.overflow.len() {
+                self.overflow.push(0);
+            }
+            let word = &mut self.overflow[off];
+            if is_object {
+                *word |= bit;
+            } else {
+                *word &= !bit;
+            }
+        }
+        self.depth += 1;
+    }
+
+    fn top(&self) -> Option<bool> {
+        let idx = self.depth.checked_sub(1)?;
+        let bit = 1_u64 << (idx & 63);
+        let word = if idx < Self::INLINE_BITS {
+            self.inline[idx >> 6]
+        } else {
+            self.overflow[(idx - Self::INLINE_BITS) >> 6]
+        };
+        Some((word & bit) != 0)
+    }
+
+    fn pop(&mut self) -> Option<usize> {
+        self.depth = self.depth.checked_sub(1)?;
+        Some(self.depth)
+    }
+}
+
+struct Scanned<'a> {
+    has_data_data: bool,
+    selected: Option<(ValueKind, &'a [u8])>,
+    lease_s: Option<u64>,
+}
+
+struct Scanner<'a> {
+    body: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Scanner<'a> {
+    fn new(body: &'a [u8]) -> Self {
+        Self { body, pos: 0 }
+    }
+
+    #[cold]
+    fn err(&self, reason: &'static str) -> ScanError {
+        let mut line = 1_usize;
+        let mut column = 1_usize;
+        for &b in &self.body[..self.pos.min(self.body.len())] {
+            if b == b'\n' {
+                line += 1;
+                column = 1;
+            } else {
+                column += 1;
+            }
+        }
+        ScanError {
+            reason,
+            line,
+            column,
+        }
+    }
+
+    fn skip_ws(&mut self) {
+        while matches!(self.body.get(self.pos), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.pos += 1;
+        }
+    }
+
+    /// Scans a JSON string token starting at `"` using the same checked-skip rules as `sonic_rs::get`:
+    /// rejects unescaped control bytes and unknown escapes while leaving `\uXXXX` hex validation to
+    /// decoding of selected values.
+    fn scan_string(&mut self) -> Result<(usize, usize, bool), ScanError> {
+        let start = self.pos;
+        if self.body.get(self.pos) != Some(&b'"') {
+            return Err(self.err("expected JSON string"));
+        }
+        self.pos += 1;
+        let mut has_escape = false;
+        while let Some(&b) = self.body.get(self.pos) {
+            match b {
+                b'"' => {
+                    self.pos += 1;
+                    return Ok((start, self.pos, has_escape));
+                }
+                b'\\' => {
+                    has_escape = true;
+                    self.pos += 1;
+                    match self.body.get(self.pos) {
+                        Some(b'u') => {
+                            if self.body.len() - self.pos < 6 {
+                                return Err(self.err("unexpected end of JSON"));
+                            }
+                            self.pos += 5;
+                        }
+                        Some(b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') => {
+                            self.pos += 1;
+                        }
+                        Some(_) => return Err(self.err("invalid escape in JSON string")),
+                        None => return Err(self.err("unexpected end of JSON")),
+                    }
+                }
+                0..=0x1f => return Err(self.err("control character in JSON string")),
+                _ => self.pos += 1,
+            }
+        }
+        Err(self.err("unexpected end of JSON"))
+    }
+
+    fn scan_number(&mut self) -> Result<(usize, usize), ScanError> {
+        let start = self.pos;
+        if self.body.get(self.pos) == Some(&b'-') {
+            self.pos += 1;
+        }
+        match self.body.get(self.pos) {
+            Some(b'0') => {
+                self.pos += 1;
+                if matches!(self.body.get(self.pos), Some(b'0'..=b'9')) {
+                    return Err(self.err("invalid JSON number"));
+                }
+            }
+            Some(b'1'..=b'9') => {
+                self.pos += 1;
+                while matches!(self.body.get(self.pos), Some(b'0'..=b'9')) {
+                    self.pos += 1;
+                }
+            }
+            _ => return Err(self.err("invalid JSON number")),
+        }
+        if self.body.get(self.pos) == Some(&b'.') {
+            self.pos += 1;
+            if !matches!(self.body.get(self.pos), Some(b'0'..=b'9')) {
+                return Err(self.err("invalid JSON number"));
+            }
+            while matches!(self.body.get(self.pos), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        if matches!(self.body.get(self.pos), Some(b'e' | b'E')) {
+            self.pos += 1;
+            if matches!(self.body.get(self.pos), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            if !matches!(self.body.get(self.pos), Some(b'0'..=b'9')) {
+                return Err(self.err("invalid JSON number"));
+            }
+            while matches!(self.body.get(self.pos), Some(b'0'..=b'9')) {
+                self.pos += 1;
+            }
+        }
+        Ok((start, self.pos))
+    }
+
+    fn scan_literal(&mut self, lit: &[u8]) -> Result<(usize, usize), ScanError> {
+        let start = self.pos;
+        let end = start + lit.len();
+        if self.body.get(start..end) == Some(lit) {
+            self.pos = end;
+            Ok((start, end))
+        } else if end > self.body.len() {
+            Err(self.err("unexpected end of JSON"))
+        } else {
+            Err(self.err("invalid JSON syntax"))
+        }
+    }
+}
+
+fn hex_nibble(b: u8) -> Option<u16> {
+    match b {
+        b'0'..=b'9' => Some(u16::from(b - b'0')),
+        b'a'..=b'f' => Some(u16::from(b - b'a' + 10)),
+        b'A'..=b'F' => Some(u16::from(b - b'A' + 10)),
+        _ => None,
+    }
+}
+
+fn hex_u16(bytes: &[u8]) -> Option<u16> {
+    if bytes.len() < 4 {
+        return None;
+    }
+    Some(
+        (hex_nibble(bytes[0])? << 12)
+            | (hex_nibble(bytes[1])? << 8)
+            | (hex_nibble(bytes[2])? << 4)
+            | hex_nibble(bytes[3])?,
+    )
+}
+
+/// Compares a JSON-quoted key token against `target` without allocating, decoding escapes on the fly.
+/// Returns `false` if an unrelated escaped key contains an invalid `\u` sequence or lone surrogate.
+fn json_key_eq(raw_quoted: &[u8], has_escape: bool, target: &str) -> bool {
+    let inner = &raw_quoted[1..raw_quoted.len() - 1];
+    let want = target.as_bytes();
+    if !has_escape {
+        return inner == want;
+    }
+    let mut i = 0;
+    let mut t = 0;
+    while i < inner.len() {
+        let b = inner[i];
+        if b != b'\\' {
+            if want.get(t) != Some(&b) {
+                return false;
+            }
+            i += 1;
+            t += 1;
+            continue;
+        }
+        i += 1;
+        let Some(&esc) = inner.get(i) else {
+            return false;
+        };
+        if esc == b'u' {
+            i += 1;
+            let Some(u1) = inner.get(i..i + 4).and_then(hex_u16) else {
+                return false;
+            };
+            i += 4;
+            let cp = if (0xD800..=0xDBFF).contains(&u1) {
+                if inner.get(i..i + 2) != Some(b"\\u") {
+                    return false;
+                }
+                i += 2;
+                let Some(u2) = inner.get(i..i + 4).and_then(hex_u16) else {
+                    return false;
+                };
+                if !(0xDC00..=0xDFFF).contains(&u2) {
+                    return false;
+                }
+                i += 4;
+                0x1_0000 + (((u32::from(u1) - 0xD800) << 10) | (u32::from(u2) - 0xDC00))
+            } else if (0xDC00..=0xDFFF).contains(&u1) {
+                return false;
+            } else {
+                u32::from(u1)
+            };
+            let Some(ch) = char::from_u32(cp) else {
+                return false;
+            };
+            let mut utf8 = [0_u8; 4];
+            let encoded = ch.encode_utf8(&mut utf8).as_bytes();
+            if want.get(t..t + encoded.len()) != Some(encoded) {
+                return false;
+            }
+            t += encoded.len();
+        } else {
+            let decoded = match esc {
+                b'"' => b'"',
+                b'\\' => b'\\',
+                b'/' => b'/',
+                b'b' => 0x08,
+                b'f' => 0x0c,
+                b'n' => b'\n',
+                b'r' => b'\r',
+                b't' => b'\t',
+                _ => return false,
+            };
+            if want.get(t) != Some(&decoded) {
+                return false;
+            }
+            i += 1;
+            t += 1;
+        }
+    }
+    t == want.len()
+}
+
+fn parse_positive_lease(raw: &[u8]) -> Option<u64> {
+    let text = std::str::from_utf8(raw).ok()?;
+    match text.parse::<u64>() {
+        Ok(0) | Err(_) => None,
+        Ok(seconds) => Some(seconds),
+    }
+}
+
+struct ScanState<'a> {
+    stack: BitStack,
+    data_state: Seen,
+    in_data: bool,
+    inner_data_state: Seen,
+    in_inner_data: bool,
+    selected: Option<(ValueKind, &'a [u8])>,
+    capturing_field: Option<(usize, usize, ValueKind)>,
+    lease_seen: bool,
+    lease_s: Option<u64>,
+}
+
+impl<'a> ScanState<'a> {
+    fn new() -> Self {
+        Self {
+            stack: BitStack::new(),
+            data_state: Seen::Absent,
+            in_data: false,
+            inner_data_state: Seen::Absent,
+            in_inner_data: false,
+            selected: None,
+            capturing_field: None,
+            lease_seen: false,
+            lease_s: None,
+        }
+    }
+
+    fn read_member_key(&self, s: &mut Scanner<'a>, field: Option<&str>) -> Result<Slot, ScanError> {
+        let (k_start, k_end, has_escape) = s.scan_string()?;
+        let raw_key = &s.body[k_start..k_end];
+        s.skip_ws();
+        if s.body.get(s.pos) != Some(&b':') {
+            return Err(if s.pos >= s.body.len() {
+                s.err("unexpected end of JSON")
+            } else {
+                s.err("expected ':' after object key")
+            });
+        }
+        s.pos += 1;
+        let field_captured = self.selected.is_some() || self.capturing_field.is_some();
+        let slot = match self.stack.depth {
+            1 => {
+                if self.data_state == Seen::Absent && json_key_eq(raw_key, has_escape, "data") {
+                    Slot::RootData
+                } else if !self.lease_seen && json_key_eq(raw_key, has_escape, "lease_duration") {
+                    Slot::RootLease
+                } else {
+                    Slot::None
+                }
+            }
+            2 if self.in_data && self.inner_data_state == Seen::Absent => {
+                if json_key_eq(raw_key, has_escape, "data") {
+                    Slot::InnerData
+                } else {
+                    Slot::None
+                }
+            }
+            3 if self.in_inner_data && !field_captured => {
+                if field.is_some_and(|name| json_key_eq(raw_key, has_escape, name)) {
+                    Slot::Field
+                } else {
+                    Slot::None
+                }
+            }
+            _ => Slot::None,
+        };
+        Ok(slot)
+    }
+
+    fn close_container(&mut self, body: &'a [u8], end_pos: usize) {
+        if let Some(new_depth) = self.stack.pop() {
+            if new_depth == 1 && self.in_data {
+                self.in_data = false;
+            } else if new_depth == 2 && self.in_inner_data {
+                self.in_inner_data = false;
+            }
+            if let Some((cap_depth, start, kind)) = self.capturing_field {
+                if new_depth == cap_depth {
+                    self.selected = Some((kind, &body[start..end_pos]));
+                    self.capturing_field = None;
+                }
+            }
+        }
+    }
+
+    fn record_scalar(&mut self, slot: Slot, kind: ValueKind, raw: &'a [u8]) {
+        match slot {
+            Slot::RootData => self.data_state = Seen::NonObject,
+            Slot::RootLease => {
+                self.lease_seen = true;
+                if kind == ValueKind::Number {
+                    self.lease_s = parse_positive_lease(raw);
+                }
+            }
+            Slot::InnerData => self.inner_data_state = Seen::NonObject,
+            Slot::Field => self.selected = Some((kind, raw)),
+            Slot::None => {}
+        }
+    }
+}
+
+/// Validates the first complete JSON value in `body` in one iterative pass while collecting the first
+/// `data.data.<field>` token and the first top-level `lease_duration`. Trailing bytes after the first
+/// complete JSON value are ignored, matching the checked-skip response contract.
+fn scan_response<'a>(body: &'a [u8], field: Option<&str>) -> Result<Scanned<'a>, ScanError> {
+    let mut s = Scanner::new(body);
+    let mut st = ScanState::new();
+    let mut pending = Slot::None;
+    let mut expect_value = true;
+
+    loop {
+        if expect_value {
+            s.skip_ws();
+            let val_start = s.pos;
+            match s.body.get(s.pos) {
+                Some(b'{') => {
+                    s.pos += 1;
+                    let opening_depth = st.stack.depth;
+                    match pending.take() {
+                        Slot::RootData => {
+                            st.data_state = Seen::Object;
+                            st.in_data = true;
+                        }
+                        Slot::RootLease => st.lease_seen = true,
+                        Slot::InnerData => {
+                            st.inner_data_state = Seen::Object;
+                            st.in_inner_data = true;
+                        }
+                        Slot::Field => {
+                            st.capturing_field =
+                                Some((opening_depth, val_start, ValueKind::Object));
+                        }
+                        Slot::None => {}
+                    }
+                    st.stack.push(true);
+                    s.skip_ws();
+                    if s.body.get(s.pos) == Some(&b'}') {
+                        s.pos += 1;
+                        st.close_container(body, s.pos);
+                        expect_value = false;
+                    } else {
+                        pending = st.read_member_key(&mut s, field)?;
+                    }
+                }
+                Some(b'[') => {
+                    s.pos += 1;
+                    let opening_depth = st.stack.depth;
+                    match pending.take() {
+                        Slot::RootData => st.data_state = Seen::NonObject,
+                        Slot::RootLease => st.lease_seen = true,
+                        Slot::InnerData => st.inner_data_state = Seen::NonObject,
+                        Slot::Field => {
+                            st.capturing_field = Some((opening_depth, val_start, ValueKind::Array));
+                        }
+                        Slot::None => {}
+                    }
+                    st.stack.push(false);
+                    s.skip_ws();
+                    if s.body.get(s.pos) == Some(&b']') {
+                        s.pos += 1;
+                        st.close_container(body, s.pos);
+                        expect_value = false;
+                    }
+                }
+                Some(b'"') => {
+                    let (start, end, _) = s.scan_string()?;
+                    st.record_scalar(pending.take(), ValueKind::String, &body[start..end]);
+                    expect_value = false;
+                }
+                Some(b'n') => {
+                    let (start, end) = s.scan_literal(b"null")?;
+                    st.record_scalar(pending.take(), ValueKind::Null, &body[start..end]);
+                    expect_value = false;
+                }
+                Some(b't') => {
+                    let (start, end) = s.scan_literal(b"true")?;
+                    st.record_scalar(pending.take(), ValueKind::Bool, &body[start..end]);
+                    expect_value = false;
+                }
+                Some(b'f') => {
+                    let (start, end) = s.scan_literal(b"false")?;
+                    st.record_scalar(pending.take(), ValueKind::Bool, &body[start..end]);
+                    expect_value = false;
+                }
+                Some(b'-' | b'0'..=b'9') => {
+                    let (start, end) = s.scan_number()?;
+                    st.record_scalar(pending.take(), ValueKind::Number, &body[start..end]);
+                    expect_value = false;
+                }
+                Some(_) => return Err(s.err("invalid JSON syntax")),
+                None => return Err(s.err("unexpected end of JSON")),
+            }
+        } else {
+            let Some(in_obj) = st.stack.top() else {
+                break;
+            };
+            s.skip_ws();
+            match (in_obj, s.body.get(s.pos)) {
+                (true, Some(b',')) => {
+                    s.pos += 1;
+                    s.skip_ws();
+                    pending = st.read_member_key(&mut s, field)?;
+                    expect_value = true;
+                }
+                (true, Some(b'}')) => {
+                    s.pos += 1;
+                    st.close_container(body, s.pos);
+                }
+                (false, Some(b',')) => {
+                    s.pos += 1;
+                    expect_value = true;
+                }
+                (false, Some(b']')) => {
+                    s.pos += 1;
+                    st.close_container(body, s.pos);
+                }
+                (_, None) => return Err(s.err("unexpected end of JSON")),
+                (_, Some(_)) => return Err(s.err("invalid JSON syntax")),
+            }
+        }
+    }
+
+    Ok(Scanned {
+        has_data_data: st.data_state == Seen::Object && st.inner_data_state == Seen::Object,
+        selected: st.selected,
+        lease_s: st.lease_s,
+    })
+}
+
+/// `data.data.<field>` and top-level `lease_duration` of the KV v2 body, lent to `take`.
 fn extract<T>(
     vault_path: &str,
     field: &str,
     body: &[u8],
-    take: impl FnOnce(&[u8]) -> T,
+    take: impl FnOnce(&[u8], Option<u64>) -> T,
 ) -> Result<T, Fail> {
-    // The body's first JSON value must be complete (structurally well-formed), so a cut-off reply never yields a
-    // secret; after that a miss is structure. Input after that value is not judged, as 1.5.5's reader did not
-    // (borrowed_json_tests).
-    if let Err(e) = sonic_rs::get(body, std::iter::empty::<&str>()) {
-        return Err(not_json(vault_path, &e));
+    let scanned = scan_response(body, Some(field)).map_err(|e| not_json(vault_path, &e))?;
+    if !scanned.has_data_data {
+        return Err(not_kv2(vault_path));
     }
-    let value = match sonic_rs::get(body, ["data", "data", field]) {
-        Ok(v) => v,
-        // Only a miss asks what was missing: `data.data` itself (not a KV v2 read), or the field in it.
-        Err(e) => {
-            return Err(match sonic_rs::get(body, ["data", "data"]) {
-                Ok(data) if data.is_object() && e.is_not_found() => Fail::refused_because(
-                    R_NOT_FOUND,
-                    format!("Vault secret at path {vault_path:?} has no field {field:?}"),
-                ),
-                Ok(data) if data.is_object() => not_json(vault_path, &e),
-                _ => not_kv2(vault_path),
-            })
-        }
+    let Some((kind, raw)) = scanned.selected else {
+        return Err(Fail::refused_because(
+            R_NOT_FOUND,
+            format!("Vault secret at path {vault_path:?} has no field {field:?}"),
+        ));
     };
     let empty_or_null = |what: &str| {
         Fail::refused_because(
@@ -205,32 +808,33 @@ fn extract<T>(
             ),
         )
     };
-    if value.is_null() {
+    if kind == ValueKind::Null {
         return Err(empty_or_null("null"));
     }
-    let raw = value.as_raw_str();
-    if !value.is_str() {
-        let bytes = raw.as_bytes();
-        if value.is_array() || value.is_object() {
-            if let Some(compacted) = compact(bytes)? {
-                return Ok(take(&compacted));
+    if kind != ValueKind::String {
+        if matches!(kind, ValueKind::Array | ValueKind::Object) {
+            if let Some(compacted) = compact(raw)? {
+                return Ok(take(&compacted, scanned.lease_s));
             }
         }
-        return Ok(take(bytes));
+        return Ok(take(raw, scanned.lease_s));
     }
     let inner = &raw[1..raw.len() - 1];
     if inner.is_empty() {
         return Err(empty_or_null("EMPTY"));
     }
-    if !inner.contains('\\') {
-        return Ok(take(inner.as_bytes()));
+    if !inner.contains(&b'\\') {
+        if std::str::from_utf8(inner).is_err() {
+            return Err(not_json(vault_path, &"invalid UTF-8 in JSON string"));
+        }
+        return Ok(take(inner, scanned.lease_s));
     }
     // An escaped string is decoded into a wiped buffer the size of its JSON text (never longer than that text),
     // and lent from there: no parser-owned or plain-heap copy of the material is made.
     let mut decoded = SecureVec::zeroed(raw.len());
-    let text: &str = sonic_rs::from_slice_borrowed(raw.as_bytes(), &mut decoded)
-        .map_err(|e| not_json(vault_path, &e))?;
-    Ok(take(text.as_bytes()))
+    let text: &str =
+        sonic_rs::from_slice_borrowed(raw, &mut decoded).map_err(|e| not_json(vault_path, &e))?;
+    Ok(take(text.as_bytes(), scanned.lease_s))
 }
 
 fn compact_alloc_fail() -> Fail {
@@ -276,17 +880,9 @@ fn compact(raw: &[u8]) -> Result<Option<SecureVec>, Fail> {
 /// The lease Vault states for a successful read: the top-level `lease_duration` of the response, in seconds,
 /// when it is a positive whole number. Vault writes `0` for a read that carries no lease (a KV v2 version is
 /// not leased) and omits nothing, so `0`, a missing field, a negative, a fraction and a non-number all mean
-/// "no lease stated": the answer then carries no `F_LEASE_S` fact and core applies its own TTL. Read only from
-/// a body `judge` already accepted; the value is skipped in place, never copied.
+/// "no lease stated": the answer then carries no `F_LEASE_S` fact and core applies its own TTL.
+#[cfg(test)]
 pub(crate) fn lease_s(body: &[u8]) -> Option<u64> {
-    // Finding `lease_duration` skips `data` and the secret in it with the same SIMD reader.
     let _wipe = StackWipe;
-    let stated = sonic_rs::get(body, ["lease_duration"]).ok()?;
-    if !stated.is_number() {
-        return None;
-    }
-    match stated.as_raw_str().parse::<u64>() {
-        Ok(0) | Err(_) => None,
-        Ok(seconds) => Some(seconds),
-    }
+    scan_response(body, None).ok()?.lease_s
 }
