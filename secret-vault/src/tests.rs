@@ -119,6 +119,30 @@ fn a_malformed_reference_is_refused_invalid_before_any_request() {
 }
 
 #[test]
+fn explicit_null_field_is_refused_invalid() {
+    for bad in [
+        br##"{"path":"kv/data/openai#api_key","field":null}"##.as_slice(),
+        br#"{"path":"kv/data/openai","field":null}"#,
+    ] {
+        let err = reference::parse(bad).expect_err(std::str::from_utf8(bad).unwrap());
+        refused(&err, R_INVALID);
+        assert!(!err.text().contains("#<field>"), "{}", err.text());
+    }
+}
+
+#[test]
+fn a_suffix_reference_blank_before_first_hash_is_refused() {
+    for bad in [
+        br##"{"path":"#app#field"}"##.as_slice(),
+        br##"{"path":" #app#field"}"##,
+    ] {
+        let err = reference::parse(bad).expect_err(std::str::from_utf8(bad).unwrap());
+        refused(&err, R_INVALID);
+        assert!(err.text().contains("must not be blank"), "{}", err.text());
+    }
+}
+
+#[test]
 fn the_refusal_for_a_missing_field_names_what_is_missing() {
     let err = reference::parse(br#"{"path":"kv/data/openai"}"#).unwrap_err();
     assert!(err.text().contains("#<field>"), "{}", err.text());
@@ -207,8 +231,6 @@ fn the_request_url_is_the_one_the_whole_parse_gave() {
         "kv/data/%7Bx%7D/é",
         "kv/data/a..b/.hidden",
         "../v1/kv/data/y",
-        "",
-        "?list=true",
     ];
     for addr in addrs {
         for path in paths {
@@ -243,6 +265,30 @@ fn a_reference_that_leaves_the_vault_api_is_refused_before_any_request() {
         ("kv/data/a..b", "https://gw.example/vault/v1/kv/data/a..b"),
     ] {
         assert_eq!(url_of("https://gw.example/vault", path).unwrap(), want);
+    }
+}
+
+#[test]
+fn a_bare_api_root_path_is_refused_before_any_request() {
+    for addr in ["https://vault.example:8200", "https://gw.example/vault"] {
+        for path in [
+            "",
+            "/",
+            "///",
+            ".",
+            "./",
+            "./.",
+            "a/..",
+            "\\",
+            "?list=true",
+            "/?version=2",
+            "./?list=true",
+            "../v1/",
+        ] {
+            let err = url_of(addr, path).expect_err(path);
+            refused(&err, R_INVALID);
+            assert!(err.text().contains("/v1/"), "{}", err.text());
+        }
     }
 }
 
@@ -684,6 +730,8 @@ fn the_settings_schema_accepts_what_read_accepts_and_refuses_what_it_refuses() {
         r#"{"addr":"https://v:8200","token":{"$secret":0}}"#,
         r#"{"addr":"https://v:8200","token":{"env":"X"}}"#,
         r#"{"addr":"https://v:8200","token":{"$secret":1},"ca_cert_pem":"PEM"}"#,
+        r#"{"addr":"https://v:8200","token":{"$secret":1},"ca_cert_pem":{"$trust":0}}"#,
+        r#"{"addr":"https://v:8200","token":{"$secret":1},"ca_cert_pem":{"$trust":65536}}"#,
         r#"{"addr":"https://v:8200","token":{"$secret":1},"timeout_secs":0}"#,
         r#"{"addr":"https://v:8200","token":{"$secret":1},"timeout_secs":1.5}"#,
         r#"{"addr":"https://v:8200","token":{"$secret":1},"extra":1}"#,
@@ -709,6 +757,7 @@ fn the_reference_schema_accepts_what_parse_accepts_on_path_and_field() {
         br#"{"path":" "}"#,
         br#"{"path":"p","field":" "}"#,
         br#"{"path":"p","field":1}"#,
+        br##"{"path":"p#f","field":null}"##,
         br#"{"path":"p#f","other":"x"}"#,
     ] {
         assert!(!v.is_valid(&parsed(bad)));
@@ -788,6 +837,25 @@ fn a_nested_lease_duration_is_not_the_reads_lease() {
     // states nothing about custody.
     let body = r#"{"data":{"lease_duration":60,"data":{"lease_duration":"120","k":"v"}}}"#;
     assert_eq!(lease_s(body.as_bytes()), None);
+}
+
+#[test]
+fn a_trust_handle_must_be_in_range_1_to_65535() {
+    for n in [1_u32, 65_535] {
+        let bag = format!(
+            r#"{{"addr":"https://v:8200","token":{{"$secret":1}},"ca_cert_pem":{{"$trust":{n}}}}}"#
+        );
+        assert!(migrate::read(bag.as_bytes()).is_ok(), "{n}");
+    }
+    for n in [0_u32, 65_536] {
+        let bag = format!(
+            r#"{{"addr":"https://v:8200","token":{{"$secret":1}},"ca_cert_pem":{{"$trust":{n}}}}}"#
+        );
+        let Err(err) = migrate::read(bag.as_bytes()) else {
+            panic!("expected `$trust`: {n} to be refused");
+        };
+        assert!(err.contains("$trust"), "{err}");
+    }
 }
 
 #[test]
