@@ -170,18 +170,18 @@ impl Secret for Vault {
         } else {
             None
         };
-        // The value, then the backend's one fact: the lease Vault stated for this read (secret 3.0, E.6). Core alone
-        // turns the lease into a cache TTL.
-        judge::judge(
+        // The value and the backend's one fact: the lease Vault stated for this read (secret 3.0, E.6),
+        // collected in one guarded response parse and stack wipe. Core alone turns the lease into a cache TTL.
+        judge::judge_with_lease(
             vault_path,
             field,
             &url,
             fetched.status,
             retry_after,
             &fetched.body,
-            |value| {
+            |value, lease_s| {
                 out.put(value)?;
-                judge::lease_s(&fetched.body).map_or(Ok(()), |seconds| out.lease_s(seconds))
+                lease_s.map_or(Ok(()), |seconds| out.lease_s(seconds))
             },
         )?
     }
