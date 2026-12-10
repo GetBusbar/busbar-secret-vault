@@ -25,8 +25,13 @@ use serde::{Deserialize, Deserializer};
 #[serde(deny_unknown_fields)]
 struct Reference {
     path: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "stated_field")]
     field: Option<String>,
+}
+
+/// A `field` that is written is a string (serde's own `Option` reads `null` as absent).
+fn stated_field<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
 }
 
 /// The vault path and field a reference names: the two keys as given, or a suffixed `path` kept in its decoded
@@ -75,7 +80,11 @@ pub(crate) fn parse(settings: &[u8]) -> Result<Selection, Fail> {
         return Ok(Selection::Explicit { path, field });
     }
     match path.rsplit_once('#') {
-        Some((p, f)) if p.trim().is_empty() && !f.is_empty() => Err(blank_path()),
+        Some((p, f))
+            if p.split('#').next().unwrap_or_default().trim().is_empty() && !f.is_empty() =>
+        {
+            Err(blank_path())
+        }
         Some((p, f)) if !p.is_empty() && !f.trim().is_empty() => {
             let separator = p.len();
             Ok(Selection::Suffix { path, separator })
@@ -127,7 +136,7 @@ pub(crate) fn api(base: &str) -> String {
 /// a path that climbs out of the Vault API (`..`) is refused, never sent to whatever else answers on that host.
 ///
 /// # Errors
-/// REFUSED `R_INVALID`: the path leaves `{addr}/v1/`. FAILED `F_INTERNAL`: the request URL is not a valid URL.
+/// REFUSED `R_INVALID`: the path leaves or names only the root of `{addr}/v1/`. FAILED `F_INTERNAL`: the request URL is not a valid URL.
 pub(crate) fn request_url(api: &str, vault_path: &str) -> Result<String, Fail> {
     let path = vault_path.trim_start_matches('/');
     let mut raw = String::with_capacity(api.len() + path.len());
@@ -143,6 +152,12 @@ pub(crate) fn request_url(api: &str, vault_path: &str) -> Result<String, Fail> {
     if !parsed.as_str().starts_with(api) {
         return Err(invalid(format!(
             "vault secret reference path {vault_path:?} leaves the Vault API ({api}); a secret is read under it"
+        )));
+    }
+    let after_api = parsed.as_str()[api.len()..].trim_start_matches('/');
+    if after_api.is_empty() || after_api.starts_with('?') {
+        return Err(invalid(format!(
+            "vault secret reference path {vault_path:?} names only the Vault API root ({api}); a secret is read under it"
         )));
     }
     Ok(parsed.into())

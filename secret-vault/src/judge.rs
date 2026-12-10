@@ -212,7 +212,7 @@ fn extract<T>(
     if !value.is_str() {
         let bytes = raw.as_bytes();
         if value.is_array() || value.is_object() {
-            if let Some(compacted) = compact(bytes) {
+            if let Some(compacted) = compact(bytes)? {
                 return Ok(take(&compacted));
             }
         }
@@ -233,18 +233,29 @@ fn extract<T>(
     Ok(take(text.as_bytes()))
 }
 
+fn compact_alloc_fail() -> Fail {
+    Fail::failed_because(
+        F_INTERNAL,
+        "could not allocate secure buffer for JSON output",
+    )
+}
+
 /// Remove insignificant whitespace from an array or object, retaining the original bytes when already compact.
-fn compact(raw: &[u8]) -> Option<SecureVec> {
-    let mut out = None;
+fn compact(raw: &[u8]) -> Result<Option<SecureVec>, Fail> {
+    let mut out: Option<SecureVec> = None;
     let mut start = 0;
     let (mut in_string, mut escaped) = (false, false);
     for (i, &b) in raw.iter().enumerate() {
         if !in_string && matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
             if start < i {
-                out.get_or_insert_with(|| {
-                    SecureVec::with_capacity(raw.len()).expect("secure JSON output allocation")
-                })
-                .extend_from_slice(&raw[start..i]);
+                let buf = match &mut out {
+                    Some(buf) => buf,
+                    None => out.insert(
+                        SecureVec::with_capacity(raw.len()).map_err(|_| compact_alloc_fail())?,
+                    ),
+                };
+                buf.extend(&raw[start..i])
+                    .map_err(|_| compact_alloc_fail())?;
             }
             start = i + 1;
         } else if escaped {
@@ -256,9 +267,10 @@ fn compact(raw: &[u8]) -> Option<SecureVec> {
         }
     }
     if let Some(out) = &mut out {
-        out.extend_from_slice(&raw[start..]);
+        out.extend(&raw[start..])
+            .map_err(|_| compact_alloc_fail())?;
     }
-    out
+    Ok(out)
 }
 
 /// The lease Vault states for a successful read: the top-level `lease_duration` of the response, in seconds,

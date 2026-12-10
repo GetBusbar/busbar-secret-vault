@@ -202,8 +202,8 @@ A refused read logs BUSBAR-5051. See busbar's
 
 `secrets.<alias>` is keyed by the module's alias (`vault`, matching the
 signed manifest's `alias` field) and carries the module's own open-time
-`settings` — the Vault address and auth, resolved once when the plugin is
-opened. A field reference like `<section>.<entry>.password` then names
+`settings` — the Vault address and token reference (bound to a secret
+handle when the plugin is opened and resolved on each read). A field reference like `<section>.<entry>.password` then names
 `{ module: vault, settings: { path } }`, where `path` is the full Vault
 v1 API path INCLUDING the KV v2 `data/` segment (exactly what `vault kv
 get`/the Vault UI show), with the field to extract named either as a
@@ -216,12 +216,15 @@ get`/the Vault UI show), with the field to extract named either as a
 
 - `busbar-secret-vault`'s hermetic unit tests: reference parsing, the request it builds, response error classes and
   safe diagnostics, the body cap, the config refusals and the 1.5.5 migration (`secret-vault/src/tests.rs`), and
-  the frozen 1.5.5 response and migration contracts with their wipe proofs (`secret-vault/src/borrowed_json_tests.rs`);
-- `secret-vault-plugin/tests/suites.rs`: the plugin through `busbar-plugin-test`'s secret and migrate suites
-  (describe, open, `check`'s endpoint, resolve through FakeNeeds; C-LIMITS and C-LIFT);
-- `secret-vault-plugin/tests/url_credential.rs`: an `addr` with a credential or an ambiguous `@` is refused and the
-  token never reaches another host;
-- `secret-vault-plugin/tests/abi_scan.rs`: R131, no unsafe outside the boundary.
+  the frozen 1.5.5 response and migration contracts (`secret-vault/src/borrowed_json_tests.rs`);
+- `secret-vault/tests/no_abi_names.rs` and `secret-vault/tests/pin_project_lite_policy.rs`: policy checks
+  ensuring the plugin source names no SDK wire paths (LR-185) and lockfiles resolve `pin-project-lite >= 0.2.19`;
+- `secret-vault-plugin/tests/wire_golden.rs` and `secret-vault-plugin/tests/rc1_promises.rs`: wire-golden
+  transcript checks (`secret-vault-plugin/tests/wire_golden.txt`) and release-candidate promise tests driving
+  the `golden` host feature;
+- `testing/conformance/cases.toml`: conformance data (`busbar.conformance.cases/1`, including R131 source
+  scanning, `addr` credential/`@` refusals, secret resolution and migration cases) run by
+  `busbar-plugin-conformance` in CI.
 
 The real-Vault and real-transport end-to-end cases belong to QA (GetBusbar/busbar #217).
 

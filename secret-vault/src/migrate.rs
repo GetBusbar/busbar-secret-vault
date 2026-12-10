@@ -32,8 +32,8 @@ pub(crate) const TOKEN_POINTER: &str = "/token";
 pub(crate) const CA_POINTER: &str = "/ca_cert_pem";
 /// Core's ceiling for an instance's `timeout_ms` (§12.22: numbers up to 600,000).
 const MAX_TIMEOUT_MS: u64 = 600_000;
-/// The largest `$secret` handle core writes (SECRET_SCHEMA: an integer from 1 to 65535).
-const MAX_SECRET_HANDLE: u32 = 65_535;
+/// The largest `$secret` or `$trust` handle core writes (an integer from 1 to 65535).
+const MAX_HANDLE: u32 = 65_535;
 
 /// A secret position as core wrote it, or the 1.x literal an unstamped boot leaves in place. Written untagged;
 /// read by [`TokenVisitor`], not by `#[serde(untagged)]`: an untagged enum buffers the value, and a buffered
@@ -82,7 +82,7 @@ impl<'de> Visitor<'de> for TokenVisitor {
                 return Err(de::Error::duplicate_field("$secret"));
             }
             let n: u32 = map.next_value()?;
-            if !(1..=MAX_SECRET_HANDLE).contains(&n) {
+            if !(1..=MAX_HANDLE).contains(&n) {
                 return Err(de::Error::invalid_value(
                     Unexpected::Unsigned(u64::from(n)),
                     &"a `$secret` handle from 1 to 65535",
@@ -207,6 +207,13 @@ pub(crate) fn read(config: &[u8]) -> Result<Read, String> {
     }
     if matches!(&bag.token, Token::Literal(s) if s.is_empty()) {
         return Err(refuse("`token` must not be empty"));
+    }
+    if bag
+        .ca_cert_pem
+        .as_ref()
+        .is_some_and(|t| !(1..=MAX_HANDLE).contains(&t.trust))
+    {
+        return Err(refuse("`ca_cert_pem.$trust` must be from 1 to 65535"));
     }
     let settled = settled(&bag)?;
     Ok(Read {
