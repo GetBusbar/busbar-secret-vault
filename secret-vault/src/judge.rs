@@ -834,8 +834,8 @@ fn extract<T>(
     // An escaped string is decoded into a wiped buffer the size of its JSON text (never longer than that text),
     // and lent from there: no parser-owned or plain-heap copy of the material is made.
     let mut decoded = SecureVec::zeroed(raw.len());
-    let text: &str =
-        sonic_rs::from_slice_borrowed(raw, &mut decoded).map_err(|e| not_json(vault_path, &e))?;
+    let text: &str = sonic_rs::from_slice_borrowed(raw, &mut decoded)
+        .map_err(|_| not_json(vault_path, &"invalid JSON string escape"))?;
     Ok(take(text.as_bytes(), scanned.lease_s))
 }
 
