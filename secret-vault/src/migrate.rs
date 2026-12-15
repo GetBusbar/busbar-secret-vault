@@ -66,6 +66,40 @@ impl<'de> Visitor<'de> for TokenVisitor {
         f.write_str("a `{\"$secret\": n}` handle or a token string")
     }
 
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+        Err(de::Error::invalid_type(Unexpected::Other("boolean"), &self))
+    }
+
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+        Err(de::Error::invalid_type(Unexpected::Other("integer"), &self))
+    }
+
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+        Err(de::Error::invalid_type(Unexpected::Other("integer"), &self))
+    }
+
+    fn visit_i128<E: de::Error>(self, _: i128) -> Result<Self::Value, E> {
+        Err(de::Error::invalid_type(Unexpected::Other("integer"), &self))
+    }
+
+    fn visit_u128<E: de::Error>(self, _: u128) -> Result<Self::Value, E> {
+        Err(de::Error::invalid_type(Unexpected::Other("integer"), &self))
+    }
+
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+        Err(de::Error::invalid_type(
+            Unexpected::Other("floating point"),
+            &self,
+        ))
+    }
+
+    fn visit_char<E: de::Error>(self, _: char) -> Result<Self::Value, E> {
+        Err(de::Error::invalid_type(
+            Unexpected::Other("character"),
+            &self,
+        ))
+    }
+
     fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
         Ok(Token::Literal(v))
     }
@@ -84,7 +118,7 @@ impl<'de> Visitor<'de> for TokenVisitor {
             let n: u32 = map.next_value()?;
             if !(1..=MAX_HANDLE).contains(&n) {
                 return Err(de::Error::invalid_value(
-                    Unexpected::Unsigned(u64::from(n)),
+                    Unexpected::Other("out-of-range integer"),
                     &"a `$secret` handle from 1 to 65535",
                 ));
             }

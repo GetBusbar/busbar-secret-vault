@@ -12,10 +12,11 @@
 //! dropped, `..` pops the segment before it, tabs and newlines are removed, and a `#` starts the URL fragment,
 //! which is never sent.
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::marker::PhantomData;
 
 use busbar_plugin_sdk::fail::{failed::F_INTERNAL, refused::R_INVALID, Fail};
+use busbar_plugin_sdk::secure::SecureString;
 use serde::de::{value::MapAccessDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
@@ -195,16 +196,110 @@ pub(crate) fn addr_refusal(addr: &str) -> Option<&'static str> {
     None
 }
 
-/// A parser error as text that can be shown: sonic-rs appends a fragment of the input near the error (a
-/// `\n\n\t...` block) and serde quotes a string it did not expect, so the text is cut to its first line and any
-/// quoted string value in it is replaced. A body, a bag or a reference may hold a credential.
-pub(crate) fn plain(error: &impl fmt::Display) -> String {
-    let text = error.to_string();
-    let line = text.lines().next().unwrap_or_default();
-    match line.find("string \"") {
-        Some(at) => format!("{}string <redacted>", &line[..at]),
-        None => line.to_owned(),
+/// Captures only the first line of a formatted parser error in wiping custody (`SecureString`),
+/// discarding any trailing multi-line input excerpt (such as sonic-rs's `\n\n\t...` block) without
+/// copying it onto the heap.
+struct FirstLine {
+    buf: SecureString,
+    done: bool,
+}
+
+impl fmt::Write for FirstLine {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        if self.done {
+            return Ok(());
+        }
+        match s.find('\n') {
+            Some(at) => {
+                self.buf.push_str(&s[..at]);
+                self.done = true;
+            }
+            None => self.buf.push_str(s),
+        }
+        Ok(())
     }
+}
+
+/// Byte offset just past the closing unescaped `"` of a serde-quoted string starting at `after_open`,
+/// or `None` if unterminated.
+fn quoted_string_end(after_open: &str) -> Option<usize> {
+    let mut chars = after_open.char_indices();
+    while let Some((idx, ch)) = chars.next() {
+        match ch {
+            '\\' => {
+                chars.next()?;
+            }
+            '"' => return Some(idx + 1),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Byte offset just past the closing `` ` `` of a serde backtick-quoted value starting at `after_open`,
+/// preferring a closing backtick at end-of-line or before serde's `, expected ...` separator.
+fn backtick_value_end(after_open: &str) -> Option<usize> {
+    let mut at = 0;
+    while let Some(rel) = after_open[at..].find('`') {
+        let end = at + rel + 1;
+        let tail = &after_open[end..];
+        if tail.is_empty() || tail.starts_with(", ") {
+            return Some(end);
+        }
+        at = end;
+    }
+    None
+}
+
+/// Replace any serde-rendered unexpected value (`string "..."`, `integer \`...\``, `floating point \`...\``,
+/// `boolean \`...\``, `character \`...\``) with `<redacted>`, failing closed if a delimiter is unterminated.
+fn redact_line(line: &str) -> String {
+    const MARKERS: [(&str, bool); 5] = [
+        ("string \"", true),
+        ("integer `", false),
+        ("floating point `", false),
+        ("boolean `", false),
+        ("character `", false),
+    ];
+
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some((at, marker, is_string)) = MARKERS
+        .iter()
+        .filter_map(|&(marker, is_string)| rest.find(marker).map(|at| (at, marker, is_string)))
+        .min_by_key(|&(at, _, _)| at)
+    {
+        let label_end = at + marker.len() - 1;
+        out.push_str(&rest[..label_end]);
+        out.push_str("<redacted>");
+        let after_open = &rest[at + marker.len()..];
+        let end = if is_string {
+            quoted_string_end(after_open)
+        } else {
+            backtick_value_end(after_open)
+        };
+        match end {
+            Some(n) => rest = &after_open[n..],
+            None => return out,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A parser error as text that can be shown: sonic-rs appends a fragment of the input near the error (a
+/// `\n\n\t...` block) and serde quotes unexpected values (strings, numbers, booleans, characters), so the
+/// error is formatted into wiping custody (`SecureString`) up to the first newline only and every quoted
+/// unexpected value in that line is replaced before returning an ordinary `String`. A body, a bag or a
+/// reference may hold a credential.
+pub(crate) fn plain(error: &impl fmt::Display) -> String {
+    let mut first = FirstLine {
+        buf: SecureString::new(),
+        done: false,
+    };
+    let _ = write!(first, "{error}");
+    let line = first.buf.as_str().trim_end_matches('\r');
+    redact_line(line)
 }
 
 /// A settings object read as a JSON object and nothing else. serde's derived struct visitor also takes a JSON
@@ -232,5 +327,87 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
         deserializer
             .deserialize_map(OnlyAnObject(PhantomData))
             .map(Object)
+    }
+}
+
+#[cfg(test)]
+mod plain_tests {
+    use super::*;
+    use crate::migrate;
+
+    #[test]
+    fn numeric_and_boolean_credential_inputs_never_leak_in_config_or_reference_refusals() {
+        for (bag, canary) in [
+            (
+                r#"{"addr":"https://v:8200","token":987654321}"#,
+                "987654321",
+            ),
+            (r#"{"addr":"https://v:8200","token":-424242}"#, "424242"),
+            (r#"{"addr":"https://v:8200","token":3.14159}"#, "3.14159"),
+            (r#"{"addr":"https://v:8200","token":true}"#, "true"),
+            (
+                r#"{"addr":"https://v:8200","token":{"$secret":99999}}"#,
+                "99999",
+            ),
+            (r#"{"addr":8675309,"token":{"$secret":1}}"#, "8675309"),
+            (
+                r#"{"addr":"https://v:8200","token":{"$secret":1},"timeout_secs":-77777}"#,
+                "77777",
+            ),
+            (
+                r#"{"addr":"https://v:8200","token":{"$secret":1},"timeout_secs":12.345}"#,
+                "12.345",
+            ),
+        ] {
+            let err = migrate::read(bag.as_bytes()).err().expect(bag);
+            assert!(err.contains(" at line "), "{bag}: {err}");
+            assert!(!err.contains(canary), "{bag} leaked {canary}: {err}");
+        }
+
+        for (raw, canary) in [
+            (r#"{"path":987654321}"#, "987654321"),
+            (r#"{"path":"kv/data/app","field":987654321}"#, "987654321"),
+            (r#"{"path":"kv/data/app","field":3.14159}"#, "3.14159"),
+            (r#"{"path":"kv/data/app","field":true}"#, "true"),
+        ] {
+            let err = parse(raw.as_bytes()).unwrap_err();
+            assert!(
+                !err.text().contains(canary),
+                "{raw} leaked {canary}: {}",
+                err.text()
+            );
+        }
+    }
+
+    #[test]
+    fn plain_redacts_all_unexpected_value_kinds_and_discards_multiline_excerpts() {
+        assert_eq!(
+            plain(&"invalid type: string \"secret \\\"quoted\\\" CANARY\", expected a JSON object at line 1 column 10\n\n\t\"EXCERPT\""),
+            "invalid type: string <redacted>, expected a JSON object at line 1 column 10"
+        );
+        assert_eq!(
+            plain(&"invalid type: string \"unterminated CANARY"),
+            "invalid type: string <redacted>"
+        );
+        assert_eq!(
+            plain(&"invalid type: integer `987654321`, expected a `{\"$secret\": n}` handle or a token string at line 1 column 36\n\n\t987654321"),
+            "invalid type: integer <redacted>, expected a `{\"$secret\": n}` handle or a token string at line 1 column 36"
+        );
+        assert_eq!(
+            plain(&"invalid value: integer `-424242`, expected u64 at line 1 column 12"),
+            "invalid value: integer <redacted>, expected u64 at line 1 column 12"
+        );
+        assert_eq!(
+            plain(&"invalid type: floating point `3.14159`, expected u64 at line 1 column 12"),
+            "invalid type: floating point <redacted>, expected u64 at line 1 column 12"
+        );
+        assert_eq!(
+            plain(&"invalid type: boolean `true`, expected a string at line 1 column 12"),
+            "invalid type: boolean <redacted>, expected a string at line 1 column 12"
+        );
+        assert_eq!(
+            plain(&"invalid type: character ```, expected a string at line 1 column 12"),
+            "invalid type: character <redacted>, expected a string at line 1 column 12"
+        );
     }
 }
