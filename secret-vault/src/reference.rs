@@ -90,10 +90,11 @@ pub(crate) fn parse(settings: &[u8]) -> Result<Selection, Fail> {
             let separator = p.len();
             Ok(Selection::Suffix { path, separator })
         }
-        _ => Err(invalid(format!(
+        _ => Err(invalid(
             "vault secret reference must name a field to extract: either add a `field` key, or suffix `path` \
-             with `#<field>` (e.g. \"kv/data/app#password\"); got path {path:?}"
-        ))),
+             with `#<field>` (e.g. \"kv/data/app#password\")"
+                .to_owned(),
+        )),
     }
 }
 
@@ -152,13 +153,13 @@ pub(crate) fn request_url(api: &str, vault_path: &str) -> Result<String, Fail> {
     parsed.set_fragment(None);
     if !parsed.as_str().starts_with(api) {
         return Err(invalid(format!(
-            "vault secret reference path {vault_path:?} leaves the Vault API ({api}); a secret is read under it"
+            "vault secret reference path leaves the Vault API ({api}); a secret is read under it"
         )));
     }
     let after_api = parsed.as_str()[api.len()..].trim_start_matches('/');
     if after_api.is_empty() || after_api.starts_with('?') {
         return Err(invalid(format!(
-            "vault secret reference path {vault_path:?} names only the Vault API root ({api}); a secret is read under it"
+            "vault secret reference path names only the Vault API root ({api}); a secret is read under it"
         )));
     }
     Ok(parsed.into())
