@@ -943,3 +943,28 @@ fn invalid_utf8_in_first_json_value_is_rejected_while_trailing_bytes_are_ignored
     .expect("valid first JSON value with trailing bytes resolves");
     assert_eq!(got, b"sk-live");
 }
+
+#[test]
+fn malformed_unicode_escape_in_selected_secret_never_leaks_secret_bytes() {
+    for body in [
+        br#"{"data":{"data":{"api_key":"CANARY-secret-prefix-\uZZZZ-suffix"}}}"#.as_slice(),
+        br#"{"data":{"data":{"api_key":"CANARY-secret-prefix-\ud800-suffix"}}}"#.as_slice(),
+    ] {
+        let err = crate::judge::judge_with_lease(
+            "kv/data/app",
+            "api_key",
+            URL,
+            200,
+            None,
+            body,
+            |_, _| (),
+        )
+        .expect_err("malformed unicode escape must fail");
+        failed(&err, F_PROTOCOL);
+        assert!(err.text().contains("is not valid JSON"), "{}", err.text());
+        assert!(!err.text().contains("CANARY"), "{}", err.text());
+        assert!(!err.text().contains("uZZZZ"), "{}", err.text());
+        assert!(!err.text().contains("ud800"), "{}", err.text());
+        assert!(!err.text().contains("suffix"), "{}", err.text());
+    }
+}
