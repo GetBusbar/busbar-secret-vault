@@ -14,7 +14,7 @@ use busbar_plugin_sdk::fail::{
 use busbar_plugin_sdk::typed::CoreSection;
 use busbar_plugin_sdk::types::Status;
 
-use crate::judge::{judge, lease_s, MAX_RESPONSE_BYTES};
+use crate::judge::{judge, judge_with_lease, lease_s, MAX_RESPONSE_BYTES};
 use crate::migrate::{self, TokenSource};
 use crate::reference::{self, api, base, is_a_server_url, request_url};
 
@@ -31,14 +31,31 @@ fn failed(f: &Fail, code: u32) {
 }
 
 fn ok(status: u16, body: &str) -> Result<Vec<u8>, Fail> {
+    ok_bytes(status, body.as_bytes())
+}
+
+fn ok_bytes(status: u16, body: &[u8]) -> Result<Vec<u8>, Fail> {
     judge(
         "kv/data/openai",
         "api_key",
         URL,
         status,
         None,
-        body.as_bytes(),
+        body,
         <[u8]>::to_vec,
+    )
+}
+
+/// A 200 answer judged for its material and its lease together.
+fn judge_lease(body: &[u8]) -> Result<(Vec<u8>, Option<u64>), Fail> {
+    judge_with_lease(
+        "kv/data/app",
+        "api_key",
+        "https://vault.example/v1/kv/data/app",
+        200,
+        None,
+        body,
+        |value, lease| (value.to_vec(), lease),
     )
 }
 
@@ -66,16 +83,6 @@ fn values_that_need_no_transformation_are_lent_from_the_body() {
     assert!(!lent(r#"{"api_key": [1, 2]}"#));
 }
 
-// ---- the request ----
-
-#[test]
-fn the_reference_is_the_settings_object_and_no_settings_is_refused() {
-    const REFERENCE: &[u8] = br##"{"path":"kv/data/openai#api_key"}"##;
-    let selection = reference::parse(REFERENCE).unwrap();
-    assert_eq!(selection.parts(), ("kv/data/openai", "api_key"));
-    refused(&reference::parse(b"").unwrap_err(), R_INVALID);
-}
-
 // ---- the reference ----
 
 #[test]
@@ -95,57 +102,41 @@ fn an_explicit_field_wins_and_keeps_the_path_whole() {
 
 #[test]
 fn a_malformed_reference_is_refused_invalid_before_any_request() {
-    for bad in [
-        &br#"{}"#[..],
-        br#"{"field":"x"}"#,
-        br#"{"path":"kv/data/openai"}"#,
-        br##"{"path":"kv/data/openai#"}"##,
-        br##"{"path":"#field"}"##,
-        br#"{"path":"  ","field":"x"}"#,
+    // Each is refused R_INVALID; a row that names text is refused saying it ("" names nothing).
+    let cases: &[(&[u8], &str)] = &[
+        (br#"{}"#, ""),
+        (br#"{"field":"x"}"#, ""),
+        (br#"{"path":"kv/data/openai"}"#, "#<field>"),
+        (br##"{"path":"kv/data/openai#"}"##, ""),
+        (br##"{"path":"#field"}"##, ""),
+        (br#"{"path":"  ","field":"x"}"#, ""),
         // A path blank before its fragment reads the API root, as `#field` would: blank either way.
-        br##"{"path":"#app","field":"x"}"##,
-        br##"{"path":" #app","field":"x"}"##,
-        br#"{"path":"kv/data/openai","field":" "}"#,
-        br#"{"path":"kv/data/openai","field":7}"#,
-        br#"{"path":7}"#,
-        br#"{"path":"kv/data/openai","field":"x","other":"y"}"#,
-        br#"["kv/data/openai#x"]"#,
-        b"not json",
-        b"",
-    ] {
+        (br##"{"path":"#app","field":"x"}"##, ""),
+        (br##"{"path":" #app","field":"x"}"##, ""),
+        (br##"{"path":"#app#field"}"##, "must not be blank"),
+        (br##"{"path":" #app#field"}"##, "must not be blank"),
+        (br#"{"path":"kv/data/openai","field":" "}"#, ""),
+        (br#"{"path":"kv/data/openai","field":7}"#, ""),
+        // An explicit null is a `field` that is not a string, never a missing one.
+        (
+            br##"{"path":"kv/data/openai#api_key","field":null}"##,
+            "a string `field`",
+        ),
+        (
+            br#"{"path":"kv/data/openai","field":null}"#,
+            "a string `field`",
+        ),
+        (br#"{"path":7}"#, ""),
+        (br#"{"path":"kv/data/openai","field":"x","other":"y"}"#, ""),
+        (br#"["kv/data/openai#x"]"#, ""),
+        (b"not json", ""),
+        (b"", ""),
+    ];
+    for &(bad, says) in cases {
         let err = reference::parse(bad).expect_err(std::str::from_utf8(bad).unwrap());
         refused(&err, R_INVALID);
+        assert!(err.text().contains(says), "{}", err.text());
     }
-}
-
-#[test]
-fn explicit_null_field_is_refused_invalid() {
-    for bad in [
-        br##"{"path":"kv/data/openai#api_key","field":null}"##.as_slice(),
-        br#"{"path":"kv/data/openai","field":null}"#,
-    ] {
-        let err = reference::parse(bad).expect_err(std::str::from_utf8(bad).unwrap());
-        refused(&err, R_INVALID);
-        assert!(!err.text().contains("#<field>"), "{}", err.text());
-    }
-}
-
-#[test]
-fn a_suffix_reference_blank_before_first_hash_is_refused() {
-    for bad in [
-        br##"{"path":"#app#field"}"##.as_slice(),
-        br##"{"path":" #app#field"}"##,
-    ] {
-        let err = reference::parse(bad).expect_err(std::str::from_utf8(bad).unwrap());
-        refused(&err, R_INVALID);
-        assert!(err.text().contains("must not be blank"), "{}", err.text());
-    }
-}
-
-#[test]
-fn the_refusal_for_a_missing_field_names_what_is_missing() {
-    let err = reference::parse(br#"{"path":"kv/data/openai"}"#).unwrap_err();
-    assert!(err.text().contains("#<field>"), "{}", err.text());
 }
 
 // ---- the URL ----
@@ -561,6 +552,7 @@ fn a_current_bag_answers_nothing_to_write() {
     assert_eq!(read.trust, busbar_plugin_sdk::need::TrustHandle::NONE);
     for with_ca in [
         r#"{"addr":"https://v:8200","token":{"$secret":2},"ca_cert_pem":{"$trust":3}}"#,
+        r#"{"addr":"https://v:8200","token":{"$secret":2},"ca_cert_pem":{"$trust":65535}}"#,
         r#"{"addr":"https://v:8200","token":{"$secret":2},"ca_cert_pem":null}"#,
     ] {
         assert!(migrate::read(with_ca.as_bytes()).unwrap().settled.is_none());
@@ -684,6 +676,14 @@ fn a_bag_that_could_never_serve_is_refused_naming_the_key() {
         (
             r#"{"addr":"https://v:8200","token":{"$secret":1},"ca_cert_pem":[3]}"#,
             None,
+        ),
+        (
+            r#"{"addr":"https://v:8200","token":{"$secret":1},"ca_cert_pem":{"$trust":0}}"#,
+            Some("$trust"),
+        ),
+        (
+            r#"{"addr":"https://v:8200","token":{"$secret":1},"ca_cert_pem":{"$trust":65536}}"#,
+            Some("$trust"),
         ),
         (
             r#"{"addr":"https://v:8200","token":{"$secret":1},"timeout_secs":"10"}"#,
@@ -845,51 +845,14 @@ fn judge_with_lease_collects_field_and_lease_in_one_pass() {
         r#"{"lease_duration":3600,"data":{"data":{"api_key":"sk-live"}}}"#,
         r#"{"data":{"data":{"api_key":"sk-live"}},"lease_dur\u0061tion":3600}"#,
     ] {
-        let got = crate::judge::judge_with_lease(
-            "kv/data/app",
-            "api_key",
-            "https://vault.example/v1/kv/data/app",
-            200,
-            None,
-            body.as_bytes(),
-            |value, lease| (value.to_vec(), lease),
-        )
-        .expect("resolved with lease");
+        let got = judge_lease(body.as_bytes()).expect("resolved with lease");
         assert_eq!(got, (b"sk-live".to_vec(), Some(3600)), "{body}");
     }
     let broken = br#"{"data":{"data":{"api_key":"CANARY-secret" oops"#;
-    let err = crate::judge::judge_with_lease(
-        "kv/data/app",
-        "api_key",
-        "https://vault.example/v1/kv/data/app",
-        200,
-        None,
-        broken,
-        |_, _| (),
-    )
-    .expect_err("broken json");
+    let err = judge_lease(broken).expect_err("broken json");
     failed(&err, F_PROTOCOL);
     assert!(err.text().contains(" at line 1 column "), "{}", err.text());
     assert!(!err.text().contains("CANARY-secret"), "{}", err.text());
-}
-
-#[test]
-fn a_trust_handle_must_be_in_range_1_to_65535() {
-    for n in [1_u32, 65_535] {
-        let bag = format!(
-            r#"{{"addr":"https://v:8200","token":{{"$secret":1}},"ca_cert_pem":{{"$trust":{n}}}}}"#
-        );
-        assert!(migrate::read(bag.as_bytes()).is_ok(), "{n}");
-    }
-    for n in [0_u32, 65_536] {
-        let bag = format!(
-            r#"{{"addr":"https://v:8200","token":{{"$secret":1}},"ca_cert_pem":{{"$trust":{n}}}}}"#
-        );
-        let Err(err) = migrate::read(bag.as_bytes()) else {
-            panic!("expected `$trust`: {n} to be refused");
-        };
-        assert!(err.contains("$trust"), "{err}");
-    }
 }
 
 #[test]
@@ -915,32 +878,15 @@ fn invalid_utf8_in_first_json_value_is_rejected_while_trailing_bytes_are_ignored
         b"{\"data\":{\"data\":{\"api_key\":\"\xff\"}}}",
     ];
     for body in bad_bodies {
-        let err = judge(
-            "kv/data/openai",
-            "api_key",
-            URL,
-            200,
-            None,
-            body,
-            <[u8]>::to_vec,
-        )
-        .expect_err("invalid UTF-8 inside the first JSON value must be rejected");
+        let err = ok_bytes(200, body)
+            .expect_err("invalid UTF-8 inside the first JSON value must be rejected");
         failed(&err, F_PROTOCOL);
         assert!(err.text().contains(" at line 1 column "), "{}", err.text());
     }
 
     // Trailing bytes after the first complete JSON value remain ignored, even if non-UTF-8.
     let trailing = b"{\"data\":{\"data\":{\"api_key\":\"sk-live\"}}} \xff";
-    let got = judge(
-        "kv/data/openai",
-        "api_key",
-        URL,
-        200,
-        None,
-        trailing,
-        <[u8]>::to_vec,
-    )
-    .expect("valid first JSON value with trailing bytes resolves");
+    let got = ok_bytes(200, trailing).expect("trailing bytes are ignored");
     assert_eq!(got, b"sk-live");
 }
 
@@ -950,16 +896,7 @@ fn malformed_unicode_escape_in_selected_secret_never_leaks_secret_bytes() {
         br#"{"data":{"data":{"api_key":"CANARY-secret-prefix-\uZZZZ-suffix"}}}"#.as_slice(),
         br#"{"data":{"data":{"api_key":"CANARY-secret-prefix-\ud800-suffix"}}}"#.as_slice(),
     ] {
-        let err = crate::judge::judge_with_lease(
-            "kv/data/app",
-            "api_key",
-            URL,
-            200,
-            None,
-            body,
-            |_, _| (),
-        )
-        .expect_err("malformed unicode escape must fail");
+        let err = judge_lease(body).expect_err("malformed unicode escape must fail");
         failed(&err, F_PROTOCOL);
         assert!(err.text().contains("is not valid JSON"), "{}", err.text());
         assert!(!err.text().contains("CANARY"), "{}", err.text());

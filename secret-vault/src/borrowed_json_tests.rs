@@ -36,6 +36,13 @@ fn extract(body: &[u8]) -> Result<SecureVec, busbar_plugin_sdk::fail::Fail> {
     )
 }
 
+/// What the port answers for `body`, in the oracle's terms.
+fn ported(body: &[u8]) -> Result<String, Class> {
+    extract(body)
+        .map(|value| String::from_utf8(value.to_vec()).unwrap())
+        .map_err(|error| (error.status(), error.code()))
+}
+
 // The pre-port selector, intentionally retained only as a functional compatibility oracle.
 // It is never called with a Q24 canary: LazyValue and String do not provide custody.
 fn original_selection(body: &[u8]) -> Result<String, Class> {
@@ -102,10 +109,8 @@ fn response_shape_first_decoded_key_and_late_syntax_match_the_original_selector(
         r#"{"data":{"data":{"key":null}},"unknown":[1,]}"#,
         r#"{"data":{"data":{"key":"first"}}} trailing"#,
     ] {
-        let actual = extract(body.as_bytes())
-            .map(|value| String::from_utf8(value.to_vec()).unwrap())
-            .map_err(|error| (error.status(), error.code()));
-        assert_eq!(actual, original_selection(body.as_bytes()), "{body}");
+        let bytes = body.as_bytes();
+        assert_eq!(ported(bytes), original_selection(bytes), "{body}");
     }
 }
 
@@ -119,10 +124,7 @@ fn response_checked_skip_depth_remains_independent_of_native_dom_limits() {
         ] {
             let expected = original_selection(body.as_bytes());
             assert!(expected.is_ok(), "checked-skip depth {depth}");
-            let actual = extract(body.as_bytes())
-                .map(|value| String::from_utf8(value.to_vec()).unwrap())
-                .map_err(|error| (error.status(), error.code()));
-            assert_eq!(actual, expected, "depth {depth}");
+            assert_eq!(ported(body.as_bytes()), expected, "depth {depth}");
         }
     }
 }
@@ -131,20 +133,18 @@ fn response_checked_skip_depth_remains_independent_of_native_dom_limits() {
 fn original_response_checked_skip_accepts_trailing_input_and_undecoded_unicode() {
     // These are the old get API's actual boundaries, even where they are more permissive than
     // from_slice_borrowed. A custody port may not silently tighten them.
-    for body in [
-        r#"{"data":{"data":{"key":"value"}}} trailing"#,
-        r#"{"data":{"data":{"key":"value"}},"ignored":"\ud800"}"#,
-        r#"{"data":{"data":{"key":"value"}},"ignored":"\uZZZZ"}"#,
-        r#"{"data":{"data":{"key":"value","\ud800":0}}}"#,
-        r#"{"data":{"data":{"key":"value"}},"\ud800":0}"#,
-    ] {
-        assert_eq!(original_selection(body.as_bytes()).unwrap(), "value");
-        assert_eq!(extract(body.as_bytes()).unwrap().as_slice(), b"value");
+    let bodies: [&[u8]; 6] = [
+        br#"{"data":{"data":{"key":"value"}}} trailing"#,
+        br#"{"data":{"data":{"key":"value"}},"ignored":"\ud800"}"#,
+        br#"{"data":{"data":{"key":"value"}},"ignored":"\uZZZZ"}"#,
+        br#"{"data":{"data":{"key":"value","\ud800":0}}}"#,
+        br#"{"data":{"data":{"key":"value"}},"\ud800":0}"#,
+        b"{\"data\":{\"data\":{\"key\":\"value\"}}}\xff",
+    ];
+    for body in bodies {
+        assert_eq!(original_selection(body).unwrap(), "value");
+        assert_eq!(extract(body).unwrap().as_slice(), b"value");
     }
-    let mut body = br#"{"data":{"data":{"key":"value"}}}"#.to_vec();
-    body.push(0xff);
-    assert_eq!(original_selection(&body).unwrap(), "value");
-    assert_eq!(extract(&body).unwrap().as_slice(), b"value");
 }
 
 #[test]
