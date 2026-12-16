@@ -1,180 +1,58 @@
-<!-- fleet:header:begin (rendered by `busbar-release plugin heal` from example-private/busbar-release template/ and busbar's plugins.yaml; edit it there) -->
 # busbar-secret-vault
 
-The HashiCorp Vault secret backend as a droppable busbar plugin: a cdylib exporting the secret kind's plugin header. Drop it in the plugins folder, add vault to secrets: with its addr/token settings, and reference secrets as { module: vault, settings: { path: "kv/data/name#field" } }.
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Busbar](https://img.shields.io/badge/busbar-1.6.0-0A66C2)](https://getbusbar.com)
+[![Plugin kind](https://img.shields.io/badge/kind-secret-2ea043)](https://github.com/GetBusbar/busbar/blob/main/docs/plugins.md)
 
-| kind | alias | crate | busbar | license |
-|---|---|---|---|---|
-| `secret` | `vault` | `busbar-secret-vault-plugin` | 1.6.0 (pinned in `.busbar-ref`) | Apache-2.0 |
+A `kind: secret` plugin that resolves a Busbar secret reference by reading one field of a
+[HashiCorp Vault](https://www.vaultproject.io) KV v2 entry, using a pre-obtained `X-Vault-Token`.
+Package `busbar-secret-vault`, config alias `vault`. It is **not linked into the default Busbar 1.6.0
+binary**: you install it as a signed plugin tarball.
 
-<!-- fleet:header:end -->
+| kind | alias | former names | cdylib crate | version | license |
+|---|---|---|---|---|---|
+| `secret` | `vault` | `vault`, `busbar-hashicorp-vault` | `busbar-secret-vault-plugin` | 1.6.0 | Apache-2.0 |
 
-## What it is for
+## Why
 
-The first-party, signed `kind: secret` plugin for
-[busbar](https://getbusbar.com): resolves a config secret **reference**
-against a real [HashiCorp Vault](https://www.vaultproject.io) KV v2
-secrets engine over its HTTP API — a genuine client (no mock), reading
-one field out of a `kv-v2` entry and authenticating with a pre-obtained
-`X-Vault-Token`.
+In Busbar's config, every secret value is a secret **reference**, never a literal: a provider `api_key`,
+`auth.signing_key`, the admin token, a TLS `cert`, `key` or `client_ca`. The default build links the
+`{ env: VAR }` and `{ file: /path }` forms. This plugin adds `{ module: vault, settings: {...} }`, which
+reads the reference from a live Vault server through the same signed-plugin trust pipeline. Use it when
+key material must not sit in an environment variable or a file on disk.
 
-It exports the secret kind's header (via
-[`busbar-plugin-abi`](https://github.com/GetBusbar/busbar/tree/main/crates/busbar-plugin-abi))
-and is loaded in-process by busbar over the MIN-3 plugin ABI —
-compiled in, or `dlopen`'d as a signed cdylib, never a separate process.
+## Installation and enabling (Busbar 1.6.0)
 
-### Versioning
+Put the signed tarball (`busbar-secret-vault-<version>-<target>.tar.gz`) in Busbar's plugin directory and
+turn plugin loading on:
 
-This plugin is versioned **independently of busbar** — `v1.6.0` here says
-nothing about which busbar release it is. Compatibility with busbar is
-stated separately: **requires busbar 1.6.0+** (the release that ships the
-secret kind's memory ABI, v2, this crate loads over; 1.6.0 loads no 1.5.x
-build of this plugin). Pin both versions
-explicitly in production; do not assume they move together.
-
-
-Every secret value in busbar's config — a provider `api_key`,
-`auth.signing_key`, the admin token, a TLS `cert`/`key`/`client_ca` — is a
-secret **reference**, not a literal. The `{ env: VAR }` and `{ file: /path }` reference
-forms are the env and file secret plugins busbar links in its default build.
-This plugin adds a third form, `{ module: vault, settings: {...} }`, so a reference resolves
-from a real Vault server through the same signed-plugin trust pipeline —
-the plugin you reach for when key material must never sit in an env var
-or an on-disk file.
-
-### Design
-
-This repo brings 100% of what it needs — a 2-crate Cargo workspace on the
-secret kind's **MIN-3 plugin ABI** (`busbar_plugin_abi`):
-
-- **`secret-vault/`** (crate `busbar-secret-vault`, `forbid(unsafe_code)` outside tests)
-  — the sans-IO Vault KV v2 client (field addressing, the request it
-  sends, the 1 MiB response cap, and 404/403/5xx error classification)
-  and its `PLUGIN` header (`plugin!(Secret, Vault)`). A busbar build that
-  compiles the plugin in links this crate and registers that header.
-- **`secret-vault-plugin/`** (crate `busbar-secret-vault-plugin`) — the
-  thin `cdylib` that exports the same header as `busbar_plugin`, so
-  compiled in or dropped in, the host reaches the same plugin.
-
-The plugin never opens a socket, dials or does TLS. Its one read goes
-through the host's framed one-shot http exchange over its declared need
-(`operator-infrastructure`, the target from `addr`, `ca_cert_pem` as an
-extra trusted root); a read that cannot finish now answers PENDING and
-the host re-invokes it on the wake. The token is the Statement's one
-secret reference: the kernel binds `settings.token` to a secret handle,
-and each read resolves it through the bootstrap secret plugins for that
-one request; the plugin does not hold it. Error texts
-name the path and the URL, never the token or the value.
-
-Auth is deliberately scoped to exactly one Vault auth method: a
-pre-obtained token sent as `X-Vault-Token` — Vault's simplest and most
-universal scheme, and the right initial surface for a first version.
-AppRole/Kubernetes login flows are a natural future extension of
-`busbar-secret-vault` itself, not the thin ABI adapter.
-
-## Config
-
-### Module open-time config (`secrets.<alias>.settings`)
-
-| Setting | Required | Default | Notes |
-|---|---|---|---|
-| `addr` | yes | — | The Vault server address, e.g. `https://vault.internal:8200` (or `http://127.0.0.1:8200` for a local dev-mode server). It must be an `http://` or `https://` URL naming a host, with no query or fragment. Any userinfo is refused (the token is the credential), as is an `addr` with an `@` after the host, which could send the token to the wrong host. A private or loopback Vault (both examples here) is reached only through the instance's `private_reach` (see the example below); without it every read is refused with BUSBAR-5051. |
-| `token` | yes | — | The Vault token sent as `X-Vault-Token` on every read. Should be delivered as a secret reference (`{ env: VAULT_TOKEN }`), never a plaintext literal. The kernel binds it as a secret handle, and each read resolves the material through the bootstrap secret plugins (the built-in `env`/`file` forms, or another secret plugin). Material that is empty, or contains a C0 control other than TAB, or DEL, is refused when a read would send it, since it could never be sent as a header. |
-| `ca_cert_pem` | no | — | An additional trusted root CA (PEM), layered on top of the built-in public root store — for a self-hosted Vault behind a private CA. Never disables certificate validation. Core validates the PEM and binds it as a trust handle (`$trust`) that the fetch names. |
-| `timeout_secs` | no | — | The 1.5.5 HTTP timeout, in whole seconds; at least 1. `open` moves it to this instance's `limits.timeout_ms` (capped at 600000 ms) and drops it from the settings; without it, core's own call timeout applies. The host bounds every resolve by its 30 s call deadline, so a larger value cannot extend it. |
-
-Unknown config fields are rejected — a typo'd or
-stray key fails loudly at boot instead of being silently ignored. `check`
-and `open` refuse the same settings, naming the key; all
-refusals omit configuration values. Parser errors expose only their class and position;
-schema errors identify the expected setting or type.
-
-### Per-reference settings (`{ module: vault, settings: {...} }`)
-
-A Vault KV v2 entry commonly holds multiple key/value pairs (e.g.
-`kv/data/app` might hold both `password` and `username`), so a reference
-must name which field to extract, in one of two equivalent forms:
-
-| Form | Example |
-|---|---|
-| `#field` suffix on `path` | `{ "path": "kv/data/app#password" }` |
-| separate `field` key | `{ "path": "kv/data/app", "field": "password" }` |
-
-If both are given, the explicit `field` key wins. `path` is used
-after `{addr}/v1/` — this plugin never prepends a mount or a `data/`
-segment itself. As in 1.5.5, the URL is normalised like any http(s) URL: `\` is `/`, `.` segments are dropped and `..` pops the segment before it. A `path` that would leave `{addr}/v1/` is refused INVALID, so the token never goes to anything else on that host. A blank `path`, and any setting other than `path` and
-`field`, is refused INVALID.
-
-A 404 (no secret at that path), a 401 or 403 (bad token / missing Vault
-policy), a 429 (rate limited; its `Retry-After` seconds are passed on)
-and a 5xx (Vault itself unhealthy) each surface as a distinct,
-specific error — never collapsed into a generic "resolve failed", and
-never an empty `Ok`: an empty field is refused INVALID. A redirect (3xx)
-is not followed (the token is never sent to a host the operator did not
-configure); the refusal says to point `addr` at the address Vault
-redirects to. No refusal quotes Vault's reply (its body, or the names of
-the fields a secret holds), the token or the material.
-
-## Differences from 1.5.5
-
-Vault replies are parsed without allocating trees for unrelated fields. This bounds memory amplification from hostile replies while preserving selected values, including JSON rendering of non-string fields. The token and selected values are held in wiped `SecureVec` buffers; the token is sent only as the read's `X-Vault-Token` header, and a selected value is written straight into the reply. The same guarded JSON reader reads the settings. Owned string and rendering buffers wipe on release and growth. The upstream JSON parser (sonic-rs) still owns numeric-token scratch; this change does not claim that upstream parser scratch is globally wiped. Response parse errors expose only a class and position, never response values or sibling field names.
-
-For a pre-1.6 configuration with an inline `token`, the plugin's migration entry asks the host to extract the exact credential bytes to a private file and replace the value with a file secret reference. Structured references remain unchanged. The migration report never prints the token, and runtime token handling remains reference-only.
-
-## Build
-
-Needs a Rust toolchain ([rustup](https://rustup.rs)); `rust-toolchain.toml` pins
-the version CI uses. busbar is a pinned git dependency (see
-[Dependencies](#dependencies) below).
-
-```sh
-cargo build --release -p busbar-secret-vault-plugin   # the dropped-in cdylib: target/release/libbusbar_secret_vault_plugin.{so,dylib}
-cargo test --release   # unit tests + the safe-test-host suites (no cdylib path needed)
-cargo clippy --all-targets -- -D warnings
-cargo fmt --all -- --check
+```yaml
+plugins:
+  enabled: true
+  dir: plugins
 ```
 
-### Dependencies
-
-`busbar-secret-vault` (`secret-vault/`) is a same-repo crate; `secret-vault-plugin`
-depends on it as a normal workspace path dependency (`../secret-vault`).
-
-The one [busbar](https://github.com/GetBusbar/busbar) crate either crate
-names is `busbar-plugin-abi` (the SDK: `plugin!`, `export!`, the kind traits). The tests take, as the one
-dev-dependency, `busbar-plugin-test` (the safe test host; no unsafe). No other plugin is a dependency of any kind; the end-to-end exchange
-tests that needed a real transport belong to QA (GetBusbar/busbar #217). The busbar crates are **git
-dependencies pinned to one busbar commit**: the `rev` in the root
-`Cargo.toml`'s `[workspace.dependencies]` table (the members take it with
-`{ workspace = true }`) is field 1 of `.busbar-ref`, and CI checks that the
-two agree.
-No sibling checkout of busbar is needed to build or test.
-
-### Pack and sign
-
-Once built, the cdylib is packed and signed like any other busbar plugin
-— see
-[`docs/plugins.md`](https://github.com/GetBusbar/busbar/blob/main/docs/plugins.md#signing-and-packaging)
-in busbar for the full reference. In short:
+First-party tarballs are verified automatically at load through Busbar's release trust chain: ECDSA P-256
+root keys embedded in the binary sign a keys document, which names the signer of a release manifest. For
+each plugin, that manifest lists the SHA-256 of the tarball's canonical plugin manifest, which in turn binds
+the SHA-256 of the plugin library. No extra trust configuration is needed. To check the install offline:
 
 ```sh
-BUSBAR_SIGN_KEY=<signing key> busbar-plugin-pack pack \
-    --lib target/release/libbusbar_secret_vault_plugin.so \
-    --name busbar-secret-vault --alias vault --kind secret \
-    --version 1.6.0 --publisher busbar \
-    --license Apache-2.0 \
-    --out busbar-secret-vault-1.6.0-x86_64-linux.tar.gz
+busbar --list-plugins   # reads tarball manifests and trust status; never loads plugin code
+busbar --validate       # offline checks of config, plugin artifacts and trust
 ```
 
-For local development without a signing key, `busbar-plugin-pack pack
---allow-unsigned` produces a tarball busbar loads only under
-`plugins.trust.allow_unsigned: true`.
+Neither command proves that the plugin opens or that Vault is reachable. A `--validate` exit code of 0
+means only that the offline checks passed.
 
-Drop the resulting tarball into busbar's configured `plugins.dir`, add a
-`secrets:` entry naming the module's own open-time config (the Vault
-address + token), and reference it from any secret field — see
-[`docs/plugins.md`](https://github.com/GetBusbar/busbar/blob/main/docs/plugins.md#secret-plugins-kind-secret)
-for the full `secrets:` wiring reference. Example: enable the plugin and
-point `plugins.enabled: true` at a directory containing the tarball, then
+See [`docs/plugins.md`](https://github.com/GetBusbar/busbar/blob/main/docs/plugins.md) for plugin
+loading and trust, and [`docs/verify.md`](https://github.com/GetBusbar/busbar/blob/main/docs/verify.md)
+for verifying release artifacts (`docs/verify.md` in the Busbar source tree at the 1.6.0 release).
+
+## Configuration
+
+The top-level `secrets:` map carries the module's open-time settings, keyed by its alias. Any secret field
+in the config can then reference it:
 
 ```yaml
 plugins:
@@ -183,54 +61,226 @@ plugins:
 
 secrets:
   vault:
-    private_reach: ["https://vault.internal:8200"]   # a private Vault: its exact origin
+    module: vault                                     # required: the plugin's alias or a former name
     settings:
-      addr: "https://vault.internal:8200"
-      token: { env: VAULT_TOKEN }
+      addr: "https://vault.internal:8200"             # its host and port are the endpoint Busbar admits
+      token: { env: VAULT_TOKEN }                     # a secret reference, never a literal
 
-<section>:
-  <entry>:
-    password: { module: vault, settings: { path: "kv/data/app#password" } }
+# Any secret field, for example a provider's api_key:
+#   api_key: { module: vault, settings: { path: "kv/data/openai#api_key" } }
+#   api_key: { module: vault, settings: { path: "kv/data/openai", field: "api_key" } }
 ```
 
-`private_reach` sits beside `settings` and belongs to core, not to the plugin. Busbar refuses
-every dial to a private, loopback or cluster address unless the instance lists that exact origin:
-`https://host[:port]`, or `http://` on loopback only. A local dev-mode server takes
-`["http://127.0.0.1:8200"]` plus the instance's `insecure_transport: { accept: plaintext, reason: "..." }`.
-A refused read logs BUSBAR-5051. See busbar's
-[configuration reference](https://github.com/GetBusbar/busbar/blob/main/docs/configuration.md) (`private_reach`).
+An instance accepts only `module`, `settings` and `insecure_transport`. Any other key is refused. There is
+no separate egress allowlist. The plugin declares `/addr` as its fetch endpoint setting, so the loader
+admits the Vault endpoint, including a private or loopback address, only when `addr` names that host and
+port. If the check fails, loading is refused with BUSBAR-3164. A local dev-mode Vault over `http://` also
+needs `insecure_transport: { accept: plaintext, reason: "..." }` beside `settings`. When the host refuses a
+dial at runtime, it logs a rate-limited BUSBAR-5051 line. See Busbar's
+[configuration reference](https://github.com/GetBusbar/busbar/blob/main/docs/configuration.md).
 
-`secrets.<alias>` is keyed by the module's alias (`vault`, matching the
-signed manifest's `alias` field) and carries the module's own open-time
-`settings` — the Vault address and token reference (bound to a secret
-handle when the plugin is opened and resolved on each read). A field reference like `<section>.<entry>.password` then names
-`{ module: vault, settings: { path } }`, where `path` is the full Vault
-v1 API path INCLUDING the KV v2 `data/` segment (exactly what `vault kv
-get`/the Vault UI show), with the field to extract named either as a
-`#field` suffix (as above) or a separate `field` key — see
-[Config](#config) above for both forms.
+### Module settings (`secrets.vault.settings`)
+
+| Setting | Type | Required | Default | Validation and behavior |
+|---|---|---|---|---|
+| `addr` | string | yes | — | The Vault server URL, e.g. `https://vault.internal:8200`. It must be an `http` or `https` URL that names a host, with no query or fragment; trailing `/` is trimmed. Userinfo is refused because the token is the credential. An `@` after the host, or anywhere in an `addr` that does not parse, is also refused, because it could send the token to the wrong host (write it as `%40`). Refusals never repeat the `addr`. |
+| `token` | secret reference | yes | — | Sent as `X-Vault-Token` on every read. Core binds it as a secret handle, and each read resolves it through the bootstrap secret plugins (`env`, `file`, or another secret plugin) for that one request; the plugin does not hold it. A token that resolves empty, or contains a C0 control character other than TAB, or DEL, is refused before the read because it cannot be sent as a header. |
+| `ca_cert_pem` | PEM (bound by core as a trust handle) or `null` | no | — | An extra trusted root CA (PEM) for a self-hosted Vault behind a private CA. It is added to the base roots that the host's TLS settings select for that destination (bundled, system, none, or a destination-specific replacement set). It never disables certificate validation. Core validates the PEM and binds it as a trust handle that the read names. |
+| `timeout_secs` | integer ≥ 1 | no | — | **Legacy (pre-1.6).** Still accepted: `open` moves it to the instance's `limits.timeout_ms` (capped at 600000 ms) and drops it from the settings. It is an upper bound, not the effective timeout: each host read or write is bounded by the smallest of that limit, the host's 30-second I/O cap and the remaining call deadline. Without it, the I/O cap and call deadline apply. `0` and `null` are refused. |
+
+Unknown keys are refused, so a typo fails at boot instead of being ignored. `check` and `open` refuse the
+same settings. Refusals from the plugin's own checks name the key, for example an empty bag, a bad `addr`
+scheme or query, or an empty `token`. Refusals from the settings JSON parser report fixed error text with a
+line and column — never configuration keys or values. Refusals never include configuration values.
+
+### Reference settings (`{ module: vault, settings: {...} }`)
+
+| Key | Type | Required | Notes |
+|---|---|---|---|
+| `path` | string | yes | The full Vault v1 API path **including** the KV v2 `data/` segment, e.g. `kv/data/app` for secret `app` on mount `kv/`. That is the API path, not the `vault kv get` form. The plugin never adds a mount or `data/` itself. May end in `#field`; it is split at the **last** `#`. |
+| `field` | string | no* | The field to extract. If both are given, `field` wins over a `#field` suffix. |
+
+\*The reference must name a field one way or the other: a `#field` suffix on `path` or an explicit `field`.
+A blank `path` or `field`, a non-string `field`, a non-object reference and any other key are refused with
+`R_INVALID`.
+
+The request is `GET {addr}/v1/{path}`. The URL is normalised the way any http(s) URL is: `\` becomes `/`,
+`.` segments are dropped, `..` removes the segment before it, tabs and newlines are removed, and the
+fragment is never sent. A `path` that would leave `{addr}/v1/`, or that names only that root, is refused
+with `R_INVALID`, so the token never goes to anything else on that host.
+
+## Behavior
+
+### Results and errors
+
+The host enforces the body cap first. A reply longer than 1 MiB + 1 byte is stopped before its status
+reaches the plugin and is reported as `F_LIMIT`. A response that reaches the plugin is checked in this
+order. Each failure gets its own specific error and is never folded into a
+generic "resolve failed":
+
+| Vault answer | Result |
+|---|---|
+| 404 | `R_NOT_FOUND`: no secret at that path |
+| 401 / 403 | `R_DENIED`: check that the token is valid and that its policy grants read on the path |
+| 429 | `F_BUSY`, with the backend status as a fact. A `Retry-After` fact is added only when the header is a whole number of seconds that fits `u64` |
+| 5xx | `F_UPSTREAM`, with the backend status as a fact |
+| body > 1 MiB (1,048,576 bytes) | `F_LIMIT` (the read asks for one byte more than the cap, so an exactly full reply is not mistaken for an oversized one) |
+| 3xx | `F_INTERNAL`. Redirects are **not followed**, so the token never goes to a host you did not configure; set `addr` to the address Vault redirects to (e.g. the active node). |
+| other non-2xx | `F_UPSTREAM`, with the backend status as a fact |
+| invalid JSON | `F_PROTOCOL` (the path and the error class, with line/column for a scan failure; an invalid escape in the selected string is reported without a position). The check stops after the first complete JSON value, so trailing bytes are ignored. Skipped fields are not fully validated, so some invalid `\u` escapes in them are accepted |
+| no `data.data` object | `R_INVALID`: not a KV v2 read; check that the path includes `data/` |
+| field absent | `R_NOT_FOUND` |
+| field empty or `null` | `R_INVALID`: a secret is never resolved empty |
+
+A string field resolves to its decoded value. A non-string field resolves to its JSON text; arrays and
+objects are compacted first. If the token cannot be resolved, the result names the token, not Vault,
+because Vault was never asked. Less common token-resolution failures fall back to the SDK's generic error
+for their class. Errors for a Vault status (404, 401/403, 429, 5xx, 3xx, other non-2xx) and the
+in-plugin body-cap error name the requested path and the request URL. Errors about the response body
+(invalid JSON, no `data.data` object, a missing, empty or `null` field) name the path but not the URL;
+those about the field also name the requested field. Transport errors name only the request URL, or fall
+back to the SDK's generic error for their class. No error includes the token, the secret material, Vault's response
+body or the names of the other fields a secret holds.
+
+### Lease
+
+When Vault's response has a positive whole-number top-level `lease_duration` that fits `u64`, the plugin
+passes it to core as the lease of that read. Only core turns it into a cache expiry. A lease of `0` (normal
+for KV v2), a missing lease, a non-integer lease or one too large for `u64` means no lease is stated. Core
+then sets no cache expiry and keeps the instance's value current with its rotation poll.
+
+### Host I/O
+
+The plugin opens no sockets, does no TLS, and keeps no timers, caches or retries. Its one read goes through
+the host's HTTP fetch. `check` declares the one endpoint the config will fetch (`{addr}/v1/`, egress purpose
+`operator-infrastructure`) so core can approve it before any read. A read that cannot finish immediately
+returns pending, and the host calls the plugin again when it can. Each host read or write is bounded by
+the smallest of the instance's `limits.timeout_ms` (when set), the host's 30-second I/O cap and the
+remaining call deadline.
+
+### Scope
+
+Exactly one Vault auth method: a pre-obtained token sent as `X-Vault-Token`. AppRole and Kubernetes login
+flows are not implemented.
+
+## Security
+
+- **Fail-closed.** Unknown settings, a malformed `addr`, an `addr` with credentials, a path outside
+  `/v1/`, redirects, empty or `null` fields, and oversized responses are all refused, never ignored and
+  never resolved empty.
+- **Credential custody.** The configured token is a core-bound secret handle. For each read, the plugin
+  resolves the handle to the token bytes, sends them and drops them, keeping no copy between reads. A legacy
+  inline token is held and used for reads only during the boot that migrates it. The token, decoded secret
+  values, the settings decode buffer and parser diagnostics are held in buffers that are zeroed when
+  released (`SecureVec` / `SecureString`). The token is sent only as the read's `X-Vault-Token` header, and a selected value goes
+  straight into the reply.
+- **Bounded parsing.** One iterative pass over Vault's response checks the JSON. Only `data.data.<field>`
+  and `lease_duration` are collected; every other value is skipped without being copied. Nesting is tracked
+  at one bit per level: the first 2,048 levels in a fixed inline stack and deeper levels in heap overflow
+  words, so a hostile response cannot multiply memory use. An escaped string is decoded into a zeroed
+  buffer. After the plugin parses a 2xx body within the size cap, it zeroes 84 KiB of stack
+  (21 × 4 KiB frames), whether the parse succeeds, refuses or unwinds. A response refused earlier for its
+  status or size is never parsed.
+  The upstream JSON parser (sonic-rs) still owns its scratch space for number tokens. This README does not
+  claim that scratch space is zeroed.
+- **TLS and egress.** Core owns TLS, egress approval (the `addr` endpoint check and `insecure_transport`) and redirect
+  policy. `ca_cert_pem` only adds a root; it never relaxes validation.
+- **No unsafe code.** Both crates are `#![forbid(unsafe_code)]`. The exported `busbar_plugin` symbol comes
+  from the SDK's `export!` macro.
+- **Signed distribution.** Release tarballs are listed in a signed release manifest, and Busbar verifies
+  the full trust chain on load. See
+  [`docs/verify.md`](https://github.com/GetBusbar/busbar/blob/main/docs/verify.md) (in the Busbar source
+  tree at the 1.6.0 release) and
+  [`docs/plugins.md`](https://github.com/GetBusbar/busbar/blob/main/docs/plugins.md).
+
+Report vulnerabilities through [SECURITY.md](SECURITY.md), not public issues.
+
+## Migrating from earlier releases
+
+`open` accepts settings written for earlier releases and rewrites them to the current form:
+
+- `timeout_secs` becomes the instance's `limits.timeout_ms` (see above).
+- An inline string `token` is handed to core, which writes the exact credential bytes to a private (0600)
+  file and replaces the value with a file secret reference. Structured references are left unchanged. The
+  migration never prints the token. During that converting boot, the plugin keeps the literal and uses it
+  for reads. After that boot, the configured value is a reference. Each read resolves it to the token bytes
+  that the plugin sends in `X-Vault-Token`.
+
+See the [Busbar 1.6 migration guide](https://getbusbar.com/docs/migration-1-6/) (`docs/migration-1.6.md`
+in the Busbar source tree at the 1.6.0 release).
+
+## Building from source
+
+A Cargo workspace of two crates:
+
+- **`secret-vault/`** (`busbar-secret-vault`, rlib): the Vault KV v2 logic (field addressing, request URL,
+  response checking, migration) and the `PLUGIN` header, registered with
+  `typed_plugin!(Secret, Vault, former_names: "vault,busbar-hashicorp-vault")`.
+- **`secret-vault-plugin/`** (`busbar-secret-vault-plugin`, cdylib): exports that header as `busbar_plugin`
+  for loading from `plugins.dir`.
+
+The only Busbar crate either one depends on is `busbar-plugin-sdk`, a git dependency on the tag
+recorded in `.busbar-ref` and selected in `Cargo.toml`. `Cargo.lock` records the commit that the tag
+resolved to. `rust-toolchain.toml` pins the toolchain.
+
+```sh
+cargo build --release --locked -p busbar-secret-vault-plugin   # target/release/libbusbar_secret_vault_plugin.{so,dylib}
+cargo test --release --workspace --locked
+cargo clippy --all-targets -- -D warnings
+cargo fmt --all -- --check
+```
+
+### Pack and sign
+
+The publisher name `busbar` is reserved for Busbar's first-party release seal. The release pipeline packs
+first-party tarballs unsigned and adds the seal separately, with a signed keys document and release
+manifest (`busbar-plugin-pack seal`). A tarball signed with `--publisher busbar` cannot be admitted through
+`plugins.trust.publishers` (which refuses that name) or `plugins.trust.allow_untrusted`.
+
+To sign your own build, use a publisher name you control. `pack` signs the tarball manifest with the
+Ed25519 seed in `$BUSBAR_SIGN_KEY` (64 hex characters). Busbar admits the result once that publisher and its
+key are configured under `plugins.trust.publishers` with `busbar-secret-vault` among its allowed plugins:
+
+```sh
+BUSBAR_SIGN_KEY="$SIGNING_KEY_HEX" busbar-plugin-pack pack \
+    --lib target/release/libbusbar_secret_vault_plugin.so \
+    --name busbar-secret-vault --alias vault --kind secret \
+    --version 1.6.0 --publisher example \
+    --license Apache-2.0 \
+    --out busbar-secret-vault-1.6.0-x86_64-linux.tar.gz
+```
+
+For local development without a signing key, leave `BUSBAR_SIGN_KEY` unset, use a nonreserved publisher,
+and pass `--allow-unsigned` with the same required arguments (`--lib`, `--name`, `--alias`, `--kind`,
+`--publisher`, `--out`). Busbar loads the result only under `plugins.trust.allow_untrusted: true`:
+
+```sh
+env -u BUSBAR_SIGN_KEY busbar-plugin-pack pack --allow-unsigned \
+    --lib target/release/libbusbar_secret_vault_plugin.so \
+    --name busbar-secret-vault --alias vault --kind secret \
+    --version 1.6.0 --publisher example-dev \
+    --out busbar-secret-vault-1.6.0-dev.tar.gz
+```
+
+See
+[`docs/plugins.md`](https://github.com/GetBusbar/busbar/blob/main/docs/plugins.md#signing-and-packaging).
 
 ## Tests
 
-`cargo test` (run at the workspace root, in CI) runs:
+- `secret-vault/src/tests.rs`, `secret-vault/src/borrowed_json_tests.rs`: offline unit tests covering
+  reference parsing, request URL building, response error classes and their redacted text, the 1 MiB
+  body cap, lease extraction, config refusals, migration of legacy settings, and the response and migration
+  behavior that must not change.
+- `secret-vault/tests/no_abi_names.rs`: the plugin source names no SDK wire paths, so the SDK owns the wire.
+- `secret-vault/tests/pin_project_lite_policy.rs`: the lockfile resolves `pin-project-lite` ≥ 0.2.19.
+- `secret-vault-plugin/tests/wire_golden.rs`, `secret-vault-plugin/tests/rc1_promises.rs`: the plugin's
+  wire exchange is checked against [`wire_golden.txt`](secret-vault-plugin/tests/wire_golden.txt), and the
+  plugin is run against a fake Vault through the test-only `golden` feature.
+- [`testing/conformance/cases.toml`](testing/conformance/cases.toml): conformance cases
+  (`busbar.conformance.cases/1`) covering `addr` credential and `@` refusals, secret resolution, and
+  former names.
 
-- `busbar-secret-vault`'s hermetic unit tests: reference parsing, the request it builds, response error classes and
-  safe diagnostics, the body cap, the config refusals and the 1.5.5 migration (`secret-vault/src/tests.rs`), and
-  the frozen 1.5.5 response and migration contracts (`secret-vault/src/borrowed_json_tests.rs`);
-- `secret-vault/tests/no_abi_names.rs` and `secret-vault/tests/pin_project_lite_policy.rs`: policy checks
-  ensuring the plugin source names no SDK wire paths (LR-185) and lockfiles resolve `pin-project-lite >= 0.2.19`;
-- `secret-vault-plugin/tests/wire_golden.rs` and `secret-vault-plugin/tests/rc1_promises.rs`: wire-golden
-  transcript checks (`secret-vault-plugin/tests/wire_golden.txt`) and release-candidate promise tests driving
-  the `golden` host feature;
-- `testing/conformance/cases.toml`: conformance data (`busbar.conformance.cases/1`, including R131 source
-  scanning, `addr` credential/`@` refusals, secret resolution and migration cases) run by
-  `busbar-plugin-conformance` in CI.
+## Contributing and license
 
-The real-Vault and real-transport end-to-end cases belong to QA (GetBusbar/busbar #217).
-
-## License
-
-Licensed **Apache-2.0** ([LICENSE](LICENSE)). Contributions welcome — see
-[CONTRIBUTING.md](CONTRIBUTING.md). Governed by our
-[Code of Conduct](CODE_OF_CONDUCT.md); security issues go through
-[SECURITY.md](SECURITY.md), not public issues.
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[Code of Conduct](CODE_OF_CONDUCT.md). Licensed under [Apache-2.0](LICENSE).
