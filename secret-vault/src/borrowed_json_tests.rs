@@ -252,7 +252,9 @@ fn canonical_migration_decodes_then_serializes_every_string_escape() {
     );
     for control in [r"\b", r"\f", r"\n", r"\r", r"\u0000", r"\u007f"] {
         let bag = format!(r#"{{"addr":"https://v","token":"a{control}b","timeout_secs":3}}"#);
-        let err = migrate::read(bag.as_bytes()).unwrap_err();
+        let Err(err) = migrate::read(bag.as_bytes()) else {
+            panic!("expected control-character refusal for {control}");
+        };
         assert!(err.contains("control character"), "{control}: {err}");
     }
 }
