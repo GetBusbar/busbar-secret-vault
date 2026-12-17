@@ -244,6 +244,19 @@ fn a_reference_that_leaves_the_vault_api_is_refused_before_any_request() {
         ("https://vault.example:8200", "kv/data/x/../../../.."),
         ("https://gw.example/vault", "../../other-service/token-sink"),
         ("https://gw.example/vault", "../v2/kv/data/x"),
+        // `url` keeps an encoded separator encoded, so these stay under the API to it; a proxy that decodes
+        // `%2F`/`%5C` before merging dot segments would route them, and the token, out of it.
+        (
+            "https://gw.example/vault",
+            "..%2f..%2fother-service/token-sink",
+        ),
+        ("https://vault.example:8200", "%2e%2e%2fsys/health"),
+        ("https://vault.example:8200", "..%5csys"),
+        (
+            "https://vault.example:8200",
+            "kv/data/x%2F..%2F..%2F..%2Fsys",
+        ),
+        ("https://vault.example:8200", "kv/data/x%5C..?version=2"),
     ] {
         let err = url_of(addr, path).expect_err(path);
         refused(&err, R_INVALID);
@@ -254,6 +267,11 @@ fn a_reference_that_leaves_the_vault_api_is_refused_before_any_request() {
         ("kv/data/x/../y", "https://gw.example/vault/v1/kv/data/y"),
         ("../v1/kv/data/y", "https://gw.example/vault/v1/kv/data/y"),
         ("kv/data/a..b", "https://gw.example/vault/v1/kv/data/a..b"),
+        // An encoded separator in the query is no path segment.
+        (
+            "kv/data/x?q=%2F",
+            "https://gw.example/vault/v1/kv/data/x?q=%2F",
+        ),
     ] {
         assert_eq!(url_of("https://gw.example/vault", path).unwrap(), want);
     }
@@ -664,6 +682,24 @@ fn a_bag_that_could_never_serve_is_refused_naming_the_key() {
             Some("`addr`"),
         ),
         (r#"{"addr":"https://v:8200","token":""}"#, Some("`token`")),
+        // A literal no request could send as the X-Vault-Token header (`sendable`) is refused at `check`, before
+        // the migrating boot lifts it into a file reference.
+        (
+            r#"{"addr":"https://v:8200","token":"hvs.abc\n"}"#,
+            Some("`token`"),
+        ),
+        (
+            r#"{"addr":"https://v:8200","token":"hvs.\r\nX-Other: 1"}"#,
+            Some("`token`"),
+        ),
+        (
+            r#"{"addr":"https://v:8200","token":"hvs.\u0000abc"}"#,
+            Some("`token`"),
+        ),
+        (
+            r#"{"addr":"https://v:8200","token":"hvs.abc\u007f"}"#,
+            Some("`token`"),
+        ),
         (r#"{"addr":"https://v:8200","token":17}"#, None),
         (
             r#"{"addr":"https://v:8200","token":{"$secret":1},"extra":1}"#,
@@ -699,10 +735,13 @@ fn a_bag_that_could_never_serve_is_refused_naming_the_key() {
             None => assert!(err.contains(" at line "), "{bag}: {err}"),
         }
         assert!(
-            !err.contains("BEGIN") && !err.contains("v:8200"),
+            !err.contains("BEGIN") && !err.contains("v:8200") && !err.contains("hvs."),
             "{bag}: {err}"
         );
     }
+    // TAB is the one control a header value carries: the literal it is in still serves and is lifted.
+    let tab = migrate::read(br#"{"addr":"https://v:8200","token":"hvs.a\tb"}"#).unwrap();
+    assert!(matches!(&tab.token, TokenSource::Literal(s) if s.as_slice() == b"hvs.a\tb"));
 }
 
 // ---- the schemas agree with the parsers ----
@@ -719,6 +758,7 @@ fn the_settings_schema_accepts_what_read_accepts_and_refuses_what_it_refuses() {
         r#"{"addr":"https://v:8200","token":{"$secret":2},"ca_cert_pem":{"$trust":3}}"#,
         r#"{"addr":"https://v:8200","token":{"$secret":2},"ca_cert_pem":null}"#,
         r#"{"addr":"https://v:8200","token":"s.literal","timeout_secs":10}"#,
+        r#"{"addr":"https://v:8200","token":"s.lit\teral"}"#,
     ] {
         assert!(v.is_valid(&parsed(good.as_bytes())), "{good}");
         assert!(migrate::read(good.as_bytes()).is_ok(), "{good}");
@@ -729,6 +769,8 @@ fn the_settings_schema_accepts_what_read_accepts_and_refuses_what_it_refuses() {
         r#"{"addr":" ","token":{"$secret":1}}"#,
         r#"{"addr":"https://v:8200","token":{"$secret":0}}"#,
         r#"{"addr":"https://v:8200","token":{"env":"X"}}"#,
+        r#"{"addr":"https://v:8200","token":"s.literal\n"}"#,
+        r#"{"addr":"https://v:8200","token":"s.\u007fliteral"}"#,
         r#"{"addr":"https://v:8200","token":{"$secret":1},"ca_cert_pem":"PEM"}"#,
         r#"{"addr":"https://v:8200","token":{"$secret":1},"ca_cert_pem":{"$trust":0}}"#,
         r#"{"addr":"https://v:8200","token":{"$secret":1},"ca_cert_pem":{"$trust":65536}}"#,
