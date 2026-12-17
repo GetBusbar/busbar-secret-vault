@@ -238,17 +238,21 @@ fn migration_typed_shape_duplicate_null_unknown_and_numeric_rules_are_retained()
 
 #[test]
 fn canonical_migration_decodes_then_serializes_every_string_escape() {
-    let read = migrate::read(br#"{"addr":"https://v","token":"a\"\\\/\b\f\n\r\t\u0000\u007f\u00e9\ud83d\ude80","timeout_secs":3}"#).unwrap();
+    let read = migrate::read(
+        br#"{"addr":"https://v","token":"a\"\\\/\t\u00e9\ud83d\ude80","timeout_secs":3}"#,
+    )
+    .unwrap();
     let migrate::TokenSource::Literal(token) = read.token else {
         panic!("literal token expected")
     };
-    assert_eq!(
-        token.as_slice(),
-        "a\"\\/\u{8}\u{c}\n\r\t\0\u{7f}é🚀".as_bytes()
-    );
+    assert_eq!(token.as_slice(), "a\"\\/\té🚀".as_bytes());
     assert_eq!(
         read.settled.unwrap().config.as_slice(),
-        "{\"addr\":\"https://v\",\"token\":\"a\\\"\\\\/\\b\\f\\n\\r\\t\\u0000\u{7f}é🚀\"}"
-            .as_bytes()
+        "{\"addr\":\"https://v\",\"token\":\"a\\\"\\\\/\\té🚀\"}".as_bytes()
     );
+    for control in [r"\b", r"\f", r"\n", r"\r", r"\u0000", r"\u007f"] {
+        let bag = format!(r#"{{"addr":"https://v","token":"a{control}b","timeout_secs":3}}"#);
+        let err = migrate::read(bag.as_bytes()).unwrap_err();
+        assert!(err.contains("control character"), "{control}: {err}");
+    }
 }
