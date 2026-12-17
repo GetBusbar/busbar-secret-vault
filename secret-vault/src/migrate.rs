@@ -242,6 +242,12 @@ pub(crate) fn read(config: &[u8]) -> Result<Read, String> {
     if matches!(&bag.token, Token::Literal(s) if s.is_empty()) {
         return Err(refuse("`token` must not be empty"));
     }
+    if matches!(&bag.token, Token::Literal(s) if crate::has_control_byte(s.as_bytes())) {
+        return Err(refuse(
+            "`token` must not contain a control character (such as CR, LF or NUL): it is sent as the \
+             X-Vault-Token header",
+        ));
+    }
     if bag
         .ca_cert_pem
         .as_ref()
