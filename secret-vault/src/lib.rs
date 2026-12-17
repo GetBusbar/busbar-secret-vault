@@ -196,7 +196,7 @@ fn sendable(token: &[u8]) -> Result<(), Fail> {
             "invalid hashicorp-vault plugin config: `token` resolved to no secret material",
         ));
     }
-    if token.iter().any(|&b| (b < 0x20 && b != b'\t') || b == 0x7F) {
+    if has_control_byte(token) {
         return Err(Fail::refused_because(
             R_CONFIG,
             "invalid hashicorp-vault plugin config: `token` resolved to material with a control character \
@@ -204,6 +204,12 @@ fn sendable(token: &[u8]) -> Result<(), Fail> {
         ));
     }
     Ok(())
+}
+
+/// Whether `token` holds a byte no header field value can carry: a C0 control other than TAB, or DEL. Shared by
+/// [`sendable`] and `migrate::read`, so `check` refuses an inline literal that no request could send.
+pub(crate) fn has_control_byte(token: &[u8]) -> bool {
+    token.iter().any(|&b| (b < 0x20 && b != b'\t') || b == 0x7F)
 }
 
 /// The SECRET Need for the token did not answer: Vault was never asked, so the text names the token, not Vault,
