@@ -36,6 +36,7 @@
     "timeout_secs": {
       "type": "integer",
       "minimum": 1,
+      "maximum": 18446744073709551615,
       "description": "1.5.5 HTTP timeout in seconds. open moves it to this instance's limits.timeout_ms (CORE_CFG LIMITS) and the key leaves the bag."
     }
   }

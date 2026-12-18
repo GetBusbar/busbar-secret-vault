@@ -1,15 +1,32 @@
 //! Dependency policy (Aikido 66266449): no lockfile of this repository may resolve
 //! `pin-project-lite` below 0.2.19.
 
-fn parse(version: &str) -> (u64, u64, u64) {
-    let mut it = version
-        .split(['.', '-', '+'])
-        .map(|p| p.parse::<u64>().unwrap_or(0));
-    (
-        it.next().unwrap_or(0),
-        it.next().unwrap_or(0),
-        it.next().unwrap_or(0),
-    )
+/// Compare a Cargo lockfile version to a stable SemVer floor. Build metadata has no
+/// precedence, and a prerelease sorts below the stable release of the same core.
+fn meets_floor(version: &str) -> bool {
+    const FLOOR: (u64, u64, u64) = (0, 2, 19);
+    let version = version.split_once('+').map_or(version, |(v, _)| v);
+    let (core, prerelease) = version
+        .split_once('-')
+        .map_or((version, false), |(v, _)| (v, true));
+    let mut parts = core.split('.').map(str::parse::<u64>);
+    let (Some(Ok(major)), Some(Ok(minor)), Some(Ok(patch)), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let release = (major, minor, patch);
+    release > FLOOR || (release == FLOOR && !prerelease)
+}
+
+#[test]
+fn stable_floor_respects_prerelease_and_build_metadata() {
+    for version in ["0.2.18+build", "0.2.19-rc.1", "0.2.19-rc.1+build"] {
+        assert!(!meets_floor(version), "{version}");
+    }
+    for version in ["0.2.19", "0.2.19+build-1", "0.2.20-alpha.1", "0.3.0"] {
+        assert!(meets_floor(version), "{version}");
+    }
 }
 
 #[test]
@@ -33,7 +50,7 @@ fn lockfiles_resolve_pin_project_lite_at_0_2_19_or_newer() {
                 .trim_start_matches("version = ")
                 .trim_matches('"');
             assert!(
-                parse(version) >= (0, 2, 19),
+                meets_floor(version),
                 "{rel} resolves pin-project-lite {version}; 0.2.19 or newer is required"
             );
             checked += 1;
