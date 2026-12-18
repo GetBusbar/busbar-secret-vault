@@ -148,6 +148,19 @@ fn original_response_checked_skip_accepts_trailing_input_and_undecoded_unicode()
 }
 
 #[test]
+fn selected_containers_preserve_unicode_escapes_and_skip_unrelated_fields() {
+    let body = br#"{"data":{"data":{
+        "before":["\uZZZZ"],
+        "key":{ "\ud83d\ude80": [ "\u0061", "\\uZZZZ" ] },
+        "after":{"\ud800":0}
+    }}}"#;
+    assert_eq!(
+        extract(body).unwrap().as_slice(),
+        br#"{"\ud83d\ude80":["\u0061","\\uZZZZ"]}"#
+    );
+}
+
+#[test]
 fn compact_output_preserves_string_whitespace_and_exact_number_lexemes() {
     let body = br#"{ "data": { "data": { "key": [ 1e400, -0, { "a\u0062": "a b\n c" } ] } } }"#;
     assert_eq!(
