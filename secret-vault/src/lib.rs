@@ -259,17 +259,19 @@ fn transport_fail(url: &str, error: NeedErr) -> Fail {
     Fail::failed_because(code, format!("request to Vault ({url}) failed: {why}"))
 }
 
-/// The `Retry-After` a 429 states, in whole seconds: the header by any case, its value trimmed; anything that is not
-/// a whole number of seconds is no hint.
+/// The `Retry-After` a 429 states, in whole seconds: the header by any case, stripped of RFC 9110 HTTP OWS
+/// (`SP` / `HTAB`), and consisting only of ASCII digits fitting in `u64`; anything else (signs, whitespace other
+/// than `SP`/`HTAB`, empty values, HTTP-dates, or overflow) is no hint.
 fn retry_after_s<N: AsRef<str>, V: AsRef<[u8]>>(headers: &[(N, V)]) -> Option<u64> {
     headers
         .iter()
         .find(|(name, _)| name.as_ref().eq_ignore_ascii_case("retry-after"))
         .and_then(|(_, value)| {
-            std::str::from_utf8(value.as_ref())
+            let trimmed = std::str::from_utf8(value.as_ref())
                 .ok()?
-                .trim()
-                .parse::<u64>()
-                .ok()
+                .trim_matches([' ', '\t']);
+            (!trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| trimmed.parse::<u64>().ok())
+                .flatten()
         })
 }
