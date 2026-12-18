@@ -18,7 +18,7 @@
           "properties": {"$secret": {"type": "integer", "minimum": 1, "maximum": 65535}},
           "additionalProperties": false
         },
-        {"type": "string", "minLength": 1}
+        {"type": "string", "minLength": 1, "pattern": "^[^\\u0000-\\u0008\\u000a-\\u001f\\u007f]+$"}
       ]
     },
     "ca_cert_pem": {
