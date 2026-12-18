@@ -107,7 +107,9 @@ A blank `path` or `field`, a non-string `field`, a non-object reference and any 
 The request is `GET {addr}/v1/{path}`. The URL is normalised the way any http(s) URL is: `\` becomes `/`,
 `.` segments are dropped, `..` removes the segment before it, tabs and newlines are removed, and the
 fragment is never sent. A `path` that would leave `{addr}/v1/`, or that names only that root, is refused
-with `R_INVALID`, so the token never goes to anything else on that host.
+with `R_INVALID`, so the token never goes to anything else on that host. So is a `path` with an encoded
+separator (`%2F` or `%5C`) before any query: the URL keeps it encoded, but a proxy in front of Vault could
+decode it and route `..%2f..%2fother` out of the API.
 
 ## Behavior
 
@@ -202,8 +204,9 @@ Report vulnerabilities through [SECURITY.md](SECURITY.md), not public issues.
 - `timeout_secs` becomes the instance's `limits.timeout_ms` (see above).
 - An inline string `token` is handed to core, which writes the exact credential bytes to a private (0600)
   file and replaces the value with a file secret reference. Structured references are left unchanged. The
-  migration never prints the token. During that converting boot, the plugin keeps the literal and uses it
-  for reads. After that boot, the configured value is a reference. Each read resolves it to the token bytes
+  migration never prints the token. An inline token that is empty or holds a control character other than
+  TAB could never be sent as a header, so `check` and `open` refuse it before it is lifted. During that
+  converting boot, the plugin keeps the literal and uses it for reads. After that boot, the configured value is a reference. Each read resolves it to the token bytes
   that the plugin sends in `X-Vault-Token`.
 
 See the [Busbar 1.6 migration guide](https://getbusbar.com/docs/migration-1-6/) (`docs/migration-1.6.md`
@@ -272,6 +275,8 @@ See
   body cap, lease extraction, config refusals, migration of legacy settings, and the response and migration
   behavior that must not change.
 - `secret-vault/tests/no_abi_names.rs`: the plugin source names no SDK wire paths, so the SDK owns the wire.
+  It follows `use` aliases, module imports and re-exports, and refuses globs that would bring a wire name
+  into scope.
 - `secret-vault/tests/pin_project_lite_policy.rs`: the lockfile resolves `pin-project-lite` ≥ 0.2.19.
 - `secret-vault-plugin/tests/wire_golden.rs`, `secret-vault-plugin/tests/rc1_promises.rs`: the plugin's
   wire exchange is checked against [`wire_golden.txt`](secret-vault-plugin/tests/wire_golden.txt), and the

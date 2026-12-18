@@ -138,7 +138,9 @@ pub(crate) fn api(base: &str) -> String {
 /// a path that climbs out of the Vault API (`..`) is refused, never sent to whatever else answers on that host.
 ///
 /// # Errors
-/// REFUSED `R_INVALID`: the path leaves or names only the root of `{addr}/v1/`. FAILED `F_INTERNAL`: the request URL is not a valid URL.
+/// REFUSED `R_INVALID`: the path leaves or names only the root of `{addr}/v1/`, or carries an encoded separator
+/// (`%2F`, `%5C`) that a proxy could decode into one after the dot segments were merged. FAILED `F_INTERNAL`: the
+/// request URL is not a valid URL.
 pub(crate) fn request_url(api: &str, vault_path: &str) -> Result<String, Fail> {
     let path = vault_path.trim_start_matches('/');
     let mut raw = String::with_capacity(api.len() + path.len());
@@ -157,6 +159,19 @@ pub(crate) fn request_url(api: &str, vault_path: &str) -> Result<String, Fail> {
         )));
     }
     let after_api = parsed.as_str()[api.len()..].trim_start_matches('/');
+    // `url` keeps `%2F` and `%5C` encoded, so `..%2f..%2fother` is one segment to it, under the API; a proxy that
+    // decodes them before merging dot segments would route the token out of it. A Vault path never needs either.
+    let api_path = after_api.split('?').next().unwrap_or_default();
+    if api_path
+        .as_bytes()
+        .windows(3)
+        .any(|w| w.eq_ignore_ascii_case(b"%2f") || w.eq_ignore_ascii_case(b"%5c"))
+    {
+        return Err(invalid(format!(
+            "vault secret reference path carries an encoded separator (%2F or %5C), which could leave the Vault \
+             API ({api}); write each separator as '/'"
+        )));
+    }
     if after_api.is_empty() || after_api.starts_with('?') {
         return Err(invalid(format!(
             "vault secret reference path names only the Vault API root ({api}); a secret is read under it"
