@@ -232,6 +232,23 @@ fn the_request_url_is_the_one_the_whole_parse_gave() {
 }
 
 #[test]
+fn explicit_and_suffix_references_with_fragment_build_the_same_request_url() {
+    let explicit = reference::parse(br#"{"path":"kv/data/app #key","field":"key"}"#).unwrap();
+    let suffix = reference::parse(br#"{"path":"kv/data/app #key"}"#).unwrap();
+    assert_eq!(explicit.parts(), ("kv/data/app #key", "key"));
+    assert_eq!(suffix.parts(), ("kv/data/app ", "key"));
+    let prefix = api(&base("https://vault.example:8200"));
+    assert_eq!(
+        request_url(&prefix, explicit.parts().0).unwrap(),
+        "https://vault.example:8200/v1/kv/data/app"
+    );
+    assert_eq!(
+        request_url(&prefix, explicit.parts().0).unwrap(),
+        request_url(&prefix, suffix.parts().0).unwrap()
+    );
+}
+
+#[test]
 fn a_reference_that_leaves_the_vault_api_is_refused_before_any_request() {
     // The token rides every request, so a path that climbs out of `{addr}/v1/` would hand it to whatever else
     // answers on that host (another service behind the same gateway).
@@ -443,6 +460,10 @@ fn each_status_class_has_its_code_and_states_only_the_backends_facts() {
     );
     failed(&ok(418, "").unwrap_err(), F_UPSTREAM);
     failed(&ok(100, "").unwrap_err(), F_UPSTREAM);
+
+    let partial = ok(206, r#"{"data":{"data":{"api_key":"sk-live"}}}"#).unwrap_err();
+    failed(&partial, F_PROTOCOL);
+    assert!(partial.facts().any(|f| f == (FACT_BACKEND_STATUS, 206)));
 }
 
 #[test]
@@ -901,11 +922,21 @@ fn judge_with_lease_collects_field_and_lease_in_one_pass() {
 
 #[test]
 fn a_retry_after_header_is_the_hint_in_seconds_by_any_case_and_trimmed() {
-    let headers: [(&str, &[u8]); 2] = [("X-Other", b"1"), ("Retry-After", b" 7 ")];
+    let headers: [(&str, &[u8]); 2] = [("X-Other", b"1"), ("Retry-After", b"\t 7 \t")];
     assert_eq!(crate::retry_after_s(&headers), Some(7));
     let lower: [(&str, &[u8]); 1] = [("retry-after", b"30")];
     assert_eq!(crate::retry_after_s(&lower), Some(30));
-    for bad in [&b"soon"[..], b"-1", b"1.5", b"", b"\xff"] {
+    for bad in [
+        &b"soon"[..],
+        b"+7",
+        b"-1",
+        b"1.5",
+        b"\n7\n",
+        b" 7\r",
+        b"99999999999999999999999",
+        b"",
+        b"\xff",
+    ] {
         let headers: [(&str, &[u8]); 1] = [("Retry-After", bad)];
         assert_eq!(crate::retry_after_s(&headers), None, "{bad:?}");
     }

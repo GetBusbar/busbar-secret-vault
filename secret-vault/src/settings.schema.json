@@ -15,7 +15,14 @@
         {
           "type": "object",
           "required": ["$secret"],
-          "properties": {"$secret": {"type": "integer", "minimum": 1, "maximum": 65535}},
+          "properties": {
+            "$secret": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535,
+              "description": "Handle index encoded as a canonical JSON integer numeral (fractional forms such as 1.0 and exponential forms such as 1e0 are rejected by the parser)."
+            }
+          },
           "additionalProperties": false
         },
         {"type": "string", "minLength": 1, "pattern": "^[^\\u0000-\\u0008\\u000a-\\u001f\\u007f]+$"}
@@ -27,7 +34,14 @@
         {
           "type": "object",
           "required": ["$trust"],
-          "properties": {"$trust": {"type": "integer", "minimum": 1, "maximum": 65535}},
+          "properties": {
+            "$trust": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535,
+              "description": "Handle index encoded as a canonical JSON integer numeral (fractional and exponential forms are rejected by the parser)."
+            }
+          },
           "additionalProperties": false
         },
         {"type": "null"}
@@ -37,7 +51,7 @@
       "type": "integer",
       "minimum": 1,
       "maximum": 18446744073709551615,
-      "description": "1.5.5 HTTP timeout in seconds. open moves it to this instance's limits.timeout_ms (CORE_CFG LIMITS) and the key leaves the bag."
+      "description": "1.5.5 HTTP timeout in seconds encoded as a canonical JSON integer numeral (fractional forms such as 1.0 and exponential forms such as 1e3 are rejected by the parser). open moves it to this instance's limits.timeout_ms (CORE_CFG LIMITS) and the key leaves the bag."
     }
   }
 }
