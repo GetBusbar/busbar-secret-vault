@@ -13,7 +13,7 @@ Thanks for your interest in improving `busbar-secret-vault`.
 ## Layout
 
 Every busbar plugin repo has the same skeleton. This one is a two-crate Cargo workspace: `secret-vault/` holds the plugin's logic and `secret-vault-plugin/` is the thin `cdylib` that packages it as a droppable `kind: secret` plugin. busbar itself is a git dependency
-pinned to the commit in `.busbar-ref`. The CI, release, dependency and lint configuration
+pinned to the tag in `.busbar-ref` (resolved to a commit in `Cargo.lock`). The CI, release, dependency and lint configuration
 are rendered by `busbar-release plugin heal` from the fleet template (example-private/busbar-release
 `template/`), [busbar's plugin registry](https://github.com/GetBusbar/busbar/blob/main/plugins.yaml)
 and busbar's dependency policy (`fleet/deps.toml` and the root `[workspace.dependencies]`
@@ -21,7 +21,7 @@ at the pin); change them there, not here.
 
 ## This repo tests itself against busbar
 
-Internal CI tests against the commit in `.busbar-ref`. It runs formatting,
+Internal CI tests against the tag in `.busbar-ref` (resolved in `Cargo.lock`). It runs formatting,
 strict Clippy, dependency checks and this repository's ordinary Rust tests. The Rust wire tests
 exercise the linked plugin. In CI, the separate `busbar-plugin-conformance` runner loads the
 built `cdylib` and runs [the conformance cases](testing/conformance/cases.toml).
