@@ -247,14 +247,33 @@ fn tokens(src: &str) -> Vec<(usize, Tok)> {
                 while let Some(c) = chars.next_if(|c| c.is_alphanumeric() || *c == '_') {
                     word.push(c);
                 }
-                if matches!(word.as_str(), "r" | "br") && matches!(chars.peek(), Some('#' | '"')) {
+                if matches!(word.as_str(), "r" | "br" | "cr")
+                    && matches!(chars.peek(), Some('#' | '"'))
+                {
+                    let mut look = chars.clone();
                     let mut hashes = 0;
-                    while chars.next_if_eq(&'#').is_some() {
+                    while look.next_if_eq(&'#').is_some() {
                         hashes += 1;
                     }
-                    chars.next();
-                    skip_string(&mut chars, &mut line, hashes);
-                    continue;
+                    if look.peek() == Some(&'"') {
+                        for _ in 0..hashes {
+                            chars.next();
+                        }
+                        chars.next();
+                        skip_string(&mut chars, &mut line, hashes);
+                        continue;
+                    }
+                    if word == "r" && hashes == 1 {
+                        chars.next();
+                        let mut raw_ident = String::new();
+                        while let Some(c) = chars.next_if(|c| c.is_alphanumeric() || *c == '_') {
+                            raw_ident.push(c);
+                        }
+                        if !raw_ident.is_empty() {
+                            out.push((line, Tok::Word(raw_ident)));
+                            continue;
+                        }
+                    }
                 }
                 out.push((line, Tok::Word(word)));
             }
@@ -384,6 +403,7 @@ fn the_scan_finds_a_wire_path_however_it_is_named() {
             "pub use busbar_plugin_sdk as sdk;",
             "use crate::sdk::{wire};",
         ],
+        &["fn f() { let _ = r#type; }\nuse busbar_plugin_sdk::records::tag;"],
     ] {
         assert!(!named(files).is_empty(), "{files:?}");
     }
@@ -393,7 +413,7 @@ fn the_scan_finds_a_wire_path_however_it_is_named() {
          use busbar_plugin_sdk::typed::{Settled as Sink, *};\n\
          use busbar_plugin_sdk::secure as guarded;\n\
          use super::*;\n\
-         fn f(x: u8) -> u8 { let _ = guarded::SecureVec::new(); let _ = Fail::x(); x * 2 }\n\
+         fn f(x: u8) -> u8 { let _ = r#type; let _ = guarded::SecureVec::new(); let _ = Fail::x(); x * 2 }\n\
          mod records { pub mod tag {} }\n\
          fn g() { let _ = records::tag::X; }",
     ]);
