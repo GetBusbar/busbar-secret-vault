@@ -142,17 +142,17 @@ pub(crate) fn api(base: &str) -> String {
 /// (`%2F`, `%5C`) that a proxy could decode into one after the dot segments were merged. FAILED `F_INTERNAL`: the
 /// request URL is not a valid URL.
 pub(crate) fn request_url(api: &str, vault_path: &str) -> Result<String, Fail> {
+    let vault_path = vault_path.split('#').next().unwrap_or_default();
     let path = vault_path.trim_start_matches('/');
     let mut raw = String::with_capacity(api.len() + path.len());
     raw.push_str(api);
     raw.push_str(path);
-    let mut parsed = url::Url::parse(&raw).map_err(|e| {
+    let parsed = url::Url::parse(&raw).map_err(|e| {
         Fail::failed_because(
             F_INTERNAL,
             format!("request to Vault ({raw}) failed: the request URL is not a valid URL: {e}"),
         )
     })?;
-    parsed.set_fragment(None);
     if !parsed.as_str().starts_with(api) {
         return Err(invalid(format!(
             "vault secret reference path leaves the Vault API ({api}); a secret is read under it"

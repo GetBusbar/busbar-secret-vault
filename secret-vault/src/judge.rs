@@ -2,9 +2,9 @@
 // Copyright (C) 2026 Busbar Inc and contributors
 
 //! Judging one FETCH answer for a read of `field` at `vault_path` from `url`, in this order: 404, 401/403, 429,
-//! 5xx, the body cap, 3xx (a redirect is never followed), any other non-2xx, then the JSON, the KV v2 shape and
-//! the field. Core owns what a status means for retries and caching (IF §12.3); this module only states the
-//! backend's facts (`FACT_BACKEND_STATUS`, `FACT_RETRY_AFTER_S`) on a FAILED answer.
+//! 5xx, the body cap, 3xx (a redirect is never followed), unsolicited 206, any other non-2xx, then the JSON,
+//! the KV v2 shape and the field. Core owns what a status means for retries and caching (IF §12.3); this module
+//! only states the backend's facts (`FACT_BACKEND_STATUS`, `FACT_RETRY_AFTER_S`) on a FAILED answer.
 //!
 //! One single-pass iterative scan validates the response's first JSON value, locates `data.data.<field>`, and
 //! captures the top-level `lease_duration` without heap-allocating error excerpts or key scratch. Only
@@ -134,6 +134,17 @@ pub(crate) fn judge_with_lease<T>(
                 status_text(status)
             ),
         ));
+    }
+    if status == http::StatusCode::PARTIAL_CONTENT.as_u16() {
+        return Err(Fail::failed_because(
+            F_PROTOCOL,
+            format!(
+                "Vault returned HTTP {} reading path {vault_path:?} ({url}): partial response cannot be \
+                 trusted as a complete secret",
+                status_text(status)
+            ),
+        )
+        .with_fact(FACT_BACKEND_STATUS, u64::from(status)));
     }
     if !(200..300).contains(&status) {
         return Err(Fail::failed_because(
