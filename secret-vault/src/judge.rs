@@ -218,7 +218,7 @@ enum ValueKind {
     Null,
     Bool,
     Number,
-    String,
+    String { has_escape: bool },
     Array,
     Object,
 }
@@ -347,10 +347,9 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// Scans a JSON string token starting at `"` using the same checked-skip rules as `sonic_rs::get`:
-    /// rejects unescaped control bytes and unknown escapes while leaving `\uXXXX` hex validation to
-    /// decoding of selected values.
-    fn scan_string(&mut self) -> Result<(usize, usize, bool), ScanError> {
+    /// Selected containers retain their raw strings, so validate their Unicode escapes here.
+    /// Selected scalar strings are decoded later. Skipped fields keep checked-skip semantics.
+    fn scan_string(&mut self, validate_unicode: bool) -> Result<(usize, usize, bool), ScanError> {
         let start = self.pos;
         if self.body.get(self.pos) != Some(&b'"') {
             return Err(self.err("expected JSON string"));
@@ -367,6 +366,11 @@ impl<'a> Scanner<'a> {
                     has_escape = true;
                     self.pos += 1;
                     match self.body.get(self.pos) {
+                        Some(b'u') if validate_unicode => {
+                            let (_, len) = unicode_escape(&self.body[self.pos + 1..])
+                                .ok_or_else(|| self.err("invalid Unicode escape in JSON string"))?;
+                            self.pos += 1 + len;
+                        }
                         Some(b'u') => {
                             if self.body.len() - self.pos < 6 {
                                 return Err(self.err("unexpected end of JSON"));
@@ -466,6 +470,21 @@ fn hex_u16(bytes: &[u8]) -> Option<u16> {
     )
 }
 
+/// Decode the bytes after `\u`, including a required low surrogate, and report bytes consumed.
+fn unicode_escape(bytes: &[u8]) -> Option<(char, usize)> {
+    let first = hex_u16(bytes)?;
+    if !(0xD800..=0xDBFF).contains(&first) {
+        // char::from_u32 also rejects a lone low surrogate.
+        return Some((char::from_u32(u32::from(first))?, 4));
+    }
+    let second = hex_u16(bytes[4..].strip_prefix(b"\\u")?)?;
+    if !(0xDC00..=0xDFFF).contains(&second) {
+        return None;
+    }
+    let cp = 0x1_0000 + (((u32::from(first) - 0xD800) << 10) | (u32::from(second) - 0xDC00));
+    Some((char::from_u32(cp)?, 10))
+}
+
 /// Compares a JSON-quoted key token against `target` without allocating, decoding escapes on the fly.
 /// Returns `false` if an unrelated escaped key contains an invalid `\u` sequence or lone surrogate.
 fn json_key_eq(raw_quoted: &[u8], has_escape: bool, target: &str) -> bool {
@@ -491,32 +510,10 @@ fn json_key_eq(raw_quoted: &[u8], has_escape: bool, target: &str) -> bool {
             return false;
         };
         if esc == b'u' {
-            i += 1;
-            let Some(u1) = inner.get(i..i + 4).and_then(hex_u16) else {
+            let Some((ch, len)) = unicode_escape(&inner[i + 1..]) else {
                 return false;
             };
-            i += 4;
-            let cp = if (0xD800..=0xDBFF).contains(&u1) {
-                if inner.get(i..i + 2) != Some(b"\\u") {
-                    return false;
-                }
-                i += 2;
-                let Some(u2) = inner.get(i..i + 4).and_then(hex_u16) else {
-                    return false;
-                };
-                if !(0xDC00..=0xDFFF).contains(&u2) {
-                    return false;
-                }
-                i += 4;
-                0x1_0000 + (((u32::from(u1) - 0xD800) << 10) | (u32::from(u2) - 0xDC00))
-            } else if (0xDC00..=0xDFFF).contains(&u1) {
-                return false;
-            } else {
-                u32::from(u1)
-            };
-            let Some(ch) = char::from_u32(cp) else {
-                return false;
-            };
+            i += 1 + len;
             let mut utf8 = [0_u8; 4];
             let encoded = ch.encode_utf8(&mut utf8).as_bytes();
             if want.get(t..t + encoded.len()) != Some(encoded) {
@@ -581,7 +578,7 @@ impl<'a> ScanState<'a> {
     }
 
     fn read_member_key(&self, s: &mut Scanner<'a>, field: Option<&str>) -> Result<Slot, ScanError> {
-        let (k_start, k_end, has_escape) = s.scan_string()?;
+        let (k_start, k_end, has_escape) = s.scan_string(self.capturing_field.is_some())?;
         let raw_key = &s.body[k_start..k_end];
         s.skip_ws();
         if s.body.get(s.pos) != Some(&b':') {
@@ -718,8 +715,12 @@ fn scan_response<'a>(body: &'a [u8], field: Option<&str>) -> Result<Scanned<'a>,
                     }
                 }
                 Some(b'"') => {
-                    let (start, end, _) = s.scan_string()?;
-                    st.record_scalar(pending.take(), ValueKind::String, &body[start..end]);
+                    let (start, end, has_escape) = s.scan_string(st.capturing_field.is_some())?;
+                    st.record_scalar(
+                        pending.take(),
+                        ValueKind::String { has_escape },
+                        &body[start..end],
+                    );
                     expect_value = false;
                 }
                 Some(b'n') => {
@@ -816,19 +817,19 @@ fn extract<T>(
     if kind == ValueKind::Null {
         return Err(empty_or_null("null"));
     }
-    if kind != ValueKind::String {
+    let ValueKind::String { has_escape } = kind else {
         if matches!(kind, ValueKind::Array | ValueKind::Object) {
             if let Some(compacted) = compact(raw)? {
                 return Ok(take(&compacted, scanned.lease_s));
             }
         }
         return Ok(take(raw, scanned.lease_s));
-    }
+    };
     let inner = &raw[1..raw.len() - 1];
     if inner.is_empty() {
         return Err(empty_or_null("EMPTY"));
     }
-    if !inner.contains(&b'\\') {
+    if !has_escape {
         return Ok(take(inner, scanned.lease_s));
     }
     // An escaped string is decoded into a wiped buffer the size of its JSON text (never longer than that text),
