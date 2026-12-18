@@ -758,6 +758,7 @@ fn the_settings_schema_accepts_what_read_accepts_and_refuses_what_it_refuses() {
         r#"{"addr":"https://v:8200","token":{"$secret":2},"ca_cert_pem":{"$trust":3}}"#,
         r#"{"addr":"https://v:8200","token":{"$secret":2},"ca_cert_pem":null}"#,
         r#"{"addr":"https://v:8200","token":"s.literal","timeout_secs":10}"#,
+        r#"{"addr":"https://v:8200","token":"s.literal","timeout_secs":18446744073709551615}"#,
         r#"{"addr":"https://v:8200","token":"s.lit\teral"}"#,
     ] {
         assert!(v.is_valid(&parsed(good.as_bytes())), "{good}");
@@ -776,6 +777,7 @@ fn the_settings_schema_accepts_what_read_accepts_and_refuses_what_it_refuses() {
         r#"{"addr":"https://v:8200","token":{"$secret":1},"ca_cert_pem":{"$trust":65536}}"#,
         r#"{"addr":"https://v:8200","token":{"$secret":1},"timeout_secs":0}"#,
         r#"{"addr":"https://v:8200","token":{"$secret":1},"timeout_secs":1.5}"#,
+        r#"{"addr":"https://v:8200","token":"s.literal","timeout_secs":18446744073709551616}"#,
         r#"{"addr":"https://v:8200","token":{"$secret":1},"extra":1}"#,
     ] {
         assert!(!v.is_valid(&parsed(bad.as_bytes())), "{bad}");
@@ -937,6 +939,10 @@ fn malformed_unicode_escape_in_selected_secret_never_leaks_secret_bytes() {
     for body in [
         br#"{"data":{"data":{"api_key":"CANARY-secret-prefix-\uZZZZ-suffix"}}}"#.as_slice(),
         br#"{"data":{"data":{"api_key":"CANARY-secret-prefix-\ud800-suffix"}}}"#.as_slice(),
+        br#"{"data":{"data":{"api_key":["CANARY-\uZZZZ"]}}}"#.as_slice(),
+        br#"{"data":{"data":{"api_key":{ "CANARY-\uZZZZ": 1 }}}}"#.as_slice(),
+        br#"{"data":{"data":{"api_key":[{"CANARY":"\ud800\u0061"}]}}}"#.as_slice(),
+        br#"{"data":{"data":{"api_key":{"CANARY":["\udc00"]}}}}"#.as_slice(),
     ] {
         let err = judge_lease(body).expect_err("malformed unicode escape must fail");
         failed(&err, F_PROTOCOL);
