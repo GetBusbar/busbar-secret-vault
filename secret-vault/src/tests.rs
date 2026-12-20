@@ -464,6 +464,10 @@ fn each_status_class_has_its_code_and_states_only_the_backends_facts() {
     let partial = ok(206, r#"{"data":{"data":{"api_key":"sk-live"}}}"#).unwrap_err();
     failed(&partial, F_PROTOCOL);
     assert!(partial.facts().any(|f| f == (FACT_BACKEND_STATUS, 206)));
+    let readme = include_str!("../../README.md");
+    assert!(readme
+        .lines()
+        .any(|row| row.starts_with("| 206 ") && row.contains("F_PROTOCOL")));
 }
 
 #[test]
