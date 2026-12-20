@@ -448,15 +448,22 @@ impl<'a> Scanner<'a> {
 
     fn scan_literal(&mut self, lit: &[u8]) -> Result<(usize, usize), ScanError> {
         let start = self.pos;
-        let end = start + lit.len();
-        if self.body.get(start..end) == Some(lit) {
-            self.pos = end;
-            Ok((start, end))
-        } else if end > self.body.len() {
-            Err(self.err("unexpected end of JSON"))
-        } else {
-            Err(self.err("invalid JSON syntax"))
+        for (i, &expected) in lit.iter().enumerate() {
+            match self.body.get(start + i) {
+                Some(&b) if b == expected => {}
+                Some(_) => {
+                    self.pos = start + i;
+                    return Err(self.err("invalid JSON syntax"));
+                }
+                None => {
+                    self.pos = self.body.len();
+                    return Err(self.err("unexpected end of JSON"));
+                }
+            }
         }
+        let end = start + lit.len();
+        self.pos = end;
+        Ok((start, end))
     }
 }
 
