@@ -128,6 +128,7 @@ generic "resolve failed":
 | 5xx | `F_UPSTREAM`, with the backend status as a fact |
 | body > 1 MiB (1,048,576 bytes) | `F_LIMIT` (the read asks for one byte more than the cap, so an exactly full reply is not mistaken for an oversized one) |
 | 3xx | `F_INTERNAL`. Redirects are **not followed**, so the token never goes to a host you did not configure; set `addr` to the address Vault redirects to (e.g. the active node). |
+| 206 Partial Content | `F_PROTOCOL`, with the backend status as a fact. The plugin rejects the partial response before parsing the body. |
 | other non-2xx | `F_UPSTREAM`, with the backend status as a fact |
 | invalid JSON | `F_PROTOCOL` (the path and the error class, with line/column for a scan failure; an invalid escape in the selected string is reported without a position). The check stops after the first complete JSON value, so trailing bytes are ignored. Skipped fields are not fully validated, so some invalid `\u` escapes in them are accepted |
 | no `data.data` object | `R_INVALID`: not a KV v2 read; check that the path includes `data/` |
@@ -137,7 +138,7 @@ generic "resolve failed":
 A string field resolves to its decoded value. A non-string field resolves to its JSON text; arrays and
 objects are compacted first. If the token cannot be resolved, the result names the token, not Vault,
 because Vault was never asked. Less common token-resolution failures fall back to the SDK's generic error
-for their class. Errors for a Vault status (404, 401/403, 429, 5xx, 3xx, other non-2xx) and the
+for their class. Errors for a Vault status (404, 401/403, 429, 5xx, 3xx, 206, other non-2xx) and the
 in-plugin body-cap error name the requested path and the request URL. Errors about the response body
 (invalid JSON, no `data.data` object, a missing, empty or `null` field) name the path but not the URL;
 those about the field also name the requested field. Transport errors name only the request URL, or fall
@@ -180,7 +181,7 @@ flows are not implemented.
   and `lease_duration` are collected; every other value is skipped without being copied. Nesting is tracked
   at one bit per level: the first 2,048 levels in a fixed inline stack and deeper levels in heap overflow
   words, so a hostile response cannot multiply memory use. An escaped string is decoded into a zeroed
-  buffer. After the plugin parses a 2xx body within the size cap, it zeroes 84 KiB of stack
+  buffer. After the plugin parses a complete 2xx body within the size cap, it zeroes 84 KiB of stack
   (21 × 4 KiB frames), whether the parse succeeds, refuses or unwinds. A response refused earlier for its
   status or size is never parsed.
   The upstream JSON parser (sonic-rs) still owns its scratch space for number tokens. This README does not
