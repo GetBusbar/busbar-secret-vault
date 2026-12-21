@@ -1,8 +1,6 @@
-//! Dependency policy (Aikido 66266449): no lockfile of this repository may resolve
-//! `pin-project-lite` below 0.2.19.
+//! Verifies every workspace lockfile resolves `pin-project-lite` >= 0.2.19.
 
-/// Compare a Cargo lockfile version to a stable SemVer floor. Build metadata has no
-/// precedence, and a prerelease sorts below the stable release of the same core.
+/// SemVer floor check: ignores build metadata and orders prereleases below the stable release.
 fn meets_floor(version: &str) -> bool {
     const FLOOR: (u64, u64, u64) = (0, 2, 19);
     let version = version.split_once('+').map_or(version, |(v, _)| v);
