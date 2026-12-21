@@ -190,7 +190,7 @@ pub(crate) fn read(config: &[u8]) -> Result<Read, String> {
     }
     let mut decoded = SecureVec::zeroed(config.len());
     let crate::reference::Object(bag): crate::reference::Object<Bag<'_>> =
-        sonic_rs::from_slice_borrowed(config, &mut decoded)
+        busbar_plugin_sdk::json::from_slice_borrowed(config, &mut decoded)
             .map_err(|e| refuse(&crate::reference::plain(&e)))?;
     if let Some(why) = crate::reference::addr_refusal(bag.addr) {
         return Err(refuse(why));
@@ -248,7 +248,7 @@ fn settled(bag: &Bag<'_>) -> Result<Option<Settled>, String> {
     };
     // Serialize directly into a wiping buffer so failed writes drop without leaving plain copies.
     let mut config = SecureVec::new();
-    sonic_rs::to_writer_io(&mut config, &canonical)
+    busbar_plugin_sdk::json::to_writer(&mut config, &canonical)
         .map_err(|_| refuse("could not serialize the canonical settings"))?;
     let mut core = Vec::new();
     if let Some(secs) = bag.timeout_secs {
