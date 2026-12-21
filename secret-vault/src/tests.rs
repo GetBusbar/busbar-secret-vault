@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The plugin's own logic, over bytes: the reference grammar, the request URL, the judging of a FETCH answer, the
-//! bag conversion and the two schemas. Everything that needs the host (a Need, `open`, `settled` on the wire, the
-//! secret suite) is driven by the conformance runner from `testing/conformance/cases.toml`.
+//! Unit tests for Vault reference parsing, URL guards, response judging, migration, and schemas.
 
 use busbar_plugin_sdk::fail::{
     fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S},
@@ -46,7 +44,6 @@ fn ok_bytes(status: u16, body: &[u8]) -> Result<Vec<u8>, Fail> {
     )
 }
 
-/// A 200 answer judged for its material and its lease together.
 fn judge_lease(body: &[u8]) -> Result<(Vec<u8>, Option<u64>), Fail> {
     judge_with_lease(
         "kv/data/app",
@@ -65,7 +62,6 @@ fn kv2(data: &str) -> String {
 
 #[test]
 fn values_that_need_no_transformation_are_lent_from_the_body() {
-    // Whether the material `judge` lends lies inside the reply's own body.
     let lent = |data: &str| {
         let body = kv2(data);
         let body = body.as_bytes();
@@ -82,8 +78,6 @@ fn values_that_need_no_transformation_are_lent_from_the_body() {
     assert!(!lent(r#"{"api_key":"line\n"}"#));
     assert!(!lent(r#"{"api_key": [1, 2]}"#));
 }
-
-// ---- the reference ----
 
 #[test]
 fn a_hash_suffix_names_the_field_and_splits_on_the_last_hash() {
@@ -102,7 +96,6 @@ fn an_explicit_field_wins_and_keeps_the_path_whole() {
 
 #[test]
 fn a_malformed_reference_is_refused_invalid_before_any_request() {
-    // Each is refused R_INVALID; a row that names text is refused saying it ("" names nothing).
     let cases: &[(&[u8], &str)] = &[
         (br#"{}"#, ""),
         (br#"{"field":"x"}"#, ""),
@@ -110,14 +103,12 @@ fn a_malformed_reference_is_refused_invalid_before_any_request() {
         (br##"{"path":"kv/data/openai#"}"##, ""),
         (br##"{"path":"#field"}"##, ""),
         (br#"{"path":"  ","field":"x"}"#, ""),
-        // A path blank before its fragment reads the API root, as `#field` would: blank either way.
         (br##"{"path":"#app","field":"x"}"##, ""),
         (br##"{"path":" #app","field":"x"}"##, ""),
         (br##"{"path":"#app#field"}"##, "must not be blank"),
         (br##"{"path":" #app#field"}"##, "must not be blank"),
         (br#"{"path":"kv/data/openai","field":" "}"#, ""),
         (br#"{"path":"kv/data/openai","field":7}"#, ""),
-        // An explicit null is a `field` that is not a string, never a missing one.
         (
             br##"{"path":"kv/data/openai#api_key","field":null}"##,
             "a string `field`",
@@ -138,8 +129,6 @@ fn a_malformed_reference_is_refused_invalid_before_any_request() {
         assert!(err.text().contains(says), "{}", err.text());
     }
 }
-
-// ---- the URL ----
 
 #[test]
 fn the_url_is_normalised_as_the_url_crate_parsed_it() {
@@ -179,12 +168,10 @@ fn the_url_is_normalised_as_the_url_crate_parsed_it() {
     }
 }
 
-/// The request URL of `path` under `addr`.
 fn url_of(addr: &str, path: &str) -> Result<String, Fail> {
     request_url(&api(&base(addr)), path)
 }
 
-/// The request URL as it was built before the prefix was kept normalised: `{base}/v1/{path}` parsed whole.
 fn url_parsed_whole(addr: &str, path: &str) -> Option<String> {
     let raw = format!("{}/v1/{}", base(addr), path.trim_start_matches('/'));
     let mut parsed = url::Url::parse(&raw).ok()?;
@@ -194,7 +181,6 @@ fn url_parsed_whole(addr: &str, path: &str) -> Option<String> {
 
 #[test]
 fn the_request_url_is_the_one_the_whole_parse_gave() {
-    // Every read that stays under `{addr}/v1/` goes to the URL it always went to, byte for byte.
     let addrs = [
         "https://vault.example:8200",
         "https://vault.example:8200/",
@@ -250,8 +236,6 @@ fn explicit_and_suffix_references_with_fragment_build_the_same_request_url() {
 
 #[test]
 fn a_reference_that_leaves_the_vault_api_is_refused_before_any_request() {
-    // The token rides every request, so a path that climbs out of `{addr}/v1/` would hand it to whatever else
-    // answers on that host (another service behind the same gateway).
     for (addr, path) in [
         ("https://vault.example:8200", ".."),
         ("https://vault.example:8200", "../sys/health"),
@@ -261,8 +245,7 @@ fn a_reference_that_leaves_the_vault_api_is_refused_before_any_request() {
         ("https://vault.example:8200", "kv/data/x/../../../.."),
         ("https://gw.example/vault", "../../other-service/token-sink"),
         ("https://gw.example/vault", "../v2/kv/data/x"),
-        // `url` keeps an encoded separator encoded, so these stay under the API to it; a proxy that decodes
-        // `%2F`/`%5C` before merging dot segments would route them, and the token, out of it.
+        // Encoded separators could be decoded by a proxy before dot-segment merging.
         (
             "https://gw.example/vault",
             "..%2f..%2fother-service/token-sink",
@@ -279,12 +262,11 @@ fn a_reference_that_leaves_the_vault_api_is_refused_before_any_request() {
         refused(&err, R_INVALID);
         assert!(err.text().contains("/v1/"), "{}", err.text());
     }
-    // A path that pops segments inside the API, or leaves and comes back, is still the read it names.
     for (path, want) in [
         ("kv/data/x/../y", "https://gw.example/vault/v1/kv/data/y"),
         ("../v1/kv/data/y", "https://gw.example/vault/v1/kv/data/y"),
         ("kv/data/a..b", "https://gw.example/vault/v1/kv/data/a..b"),
-        // An encoded separator in the query is no path segment.
+        // Encoded separators in the query string are allowed.
         (
             "kv/data/x?q=%2F",
             "https://gw.example/vault/v1/kv/data/x?q=%2F",
@@ -368,15 +350,13 @@ fn only_a_server_url_is_an_addr() {
         "https://vault.internal?x=1",
         "https://vault.internal#frag",
         "/v1/secret",
-        // http::Uri takes these hosts; the url crate every request URL is built with does not.
+        // `http::Uri` accepts these hosts; `url::Url` rejects them.
         "https://10.0.0.256:8200",
         "https://vault.1:8200",
     ] {
         assert!(!is_a_server_url(&base(bad)), "{bad:?}");
     }
 }
-
-// ---- judging an answer ----
 
 #[test]
 fn a_string_field_is_the_material_and_a_non_string_is_its_json_text() {
@@ -493,13 +473,12 @@ fn the_body_cap_refuses_over_and_accepts_at_the_cap() {
     assert_eq!(ok(200, &at).unwrap().len(), fill);
     let over = format!("{head}{}{tail}", "a".repeat(fill + 1));
     failed(&ok(200, &over).unwrap_err(), F_LIMIT);
-    // The status is judged before the body: a 404, a 403 and a 5xx keep their meaning past the cap.
+    // 404/403/429/5xx take precedence over the body cap; cap takes precedence over 3xx and other codes.
     let big = "x".repeat(MAX_RESPONSE_BYTES + 1);
     refused(&ok(404, &big).unwrap_err(), R_NOT_FOUND);
     refused(&ok(403, &big).unwrap_err(), R_DENIED);
     failed(&ok(503, &big).unwrap_err(), F_UPSTREAM);
     failed(&ok(429, &big).unwrap_err(), F_BUSY);
-    // The cap is judged before a redirect and any other status.
     failed(&ok(307, &big).unwrap_err(), F_LIMIT);
     failed(&ok(418, &big).unwrap_err(), F_LIMIT);
 }
@@ -512,7 +491,6 @@ fn a_need_that_did_not_answer_keeps_its_class_and_names_what_failed() {
     };
     use busbar_plugin_sdk::need::need::NeedErr;
 
-    // The FETCH to Vault: the request URL is named.
     refused(&crate::transport_fail(URL, NeedErr::Denied), R_DENIED);
     failed(&crate::transport_fail(URL, NeedErr::Timeout), F_TIMEOUT);
     let limit = crate::transport_fail(URL, NeedErr::Limit);
@@ -528,7 +506,6 @@ fn a_need_that_did_not_answer_keeps_its_class_and_names_what_failed() {
         failed(&f, F_UNAVAILABLE);
         assert!(f.text().contains(URL), "{}", f.text());
     }
-    // The SECRET Need for the token: Vault was never asked, and a token custody cannot find is config.
     refused(&crate::token_fail(NeedErr::Absent), R_CONFIG);
     refused(&crate::token_fail(NeedErr::Denied), R_DENIED);
     failed(&crate::token_fail(NeedErr::Timeout), F_TIMEOUT);
@@ -577,12 +554,9 @@ fn no_text_of_the_reply_or_the_token_reaches_a_refusal() {
             .to_owned(),
     );
     for t in texts {
-        // The field the operator asked for is named; the reply's own fields and errors are not.
         assert!(!t.contains(CANARY), "{t}");
     }
 }
-
-// ---- the bag and its conversion ----
 
 const CURRENT: &str = r#"{"addr":"https://vault.example:8200","token":{"$secret":1}}"#;
 
@@ -627,7 +601,6 @@ fn timeout_secs_leaves_the_bag_for_limits_timeout_ms() {
         parsed(&settled.core_cfg[0].1),
         serde_json::json!({"timeout_ms": 10_000})
     );
-    // The converted bag is a fixed point: nothing more to write.
     assert!(migrate::read(&settled.config).unwrap().settled.is_none());
 }
 
@@ -668,7 +641,6 @@ fn a_literal_token_is_left_in_place_and_lifted_by_pointer() {
     assert_eq!(settled.core_cfg[0].0, CoreSection::Lift);
     assert_eq!(settled.core_cfg[0].1, br#""/token""#);
     assert!(!String::from_utf8_lossy(&settled.core_cfg[0].1).contains(LITERAL));
-    // This boot serves on the literal.
     assert!(matches!(&read.token, TokenSource::Literal(s) if s.as_slice() == LITERAL.as_bytes()));
 }
 
@@ -689,8 +661,7 @@ fn the_whole_1_5_5_bag_converts_in_one_answer() {
 
 #[test]
 fn a_bag_that_could_never_serve_is_refused_naming_the_key() {
-    // A judgement this plugin words names the key. A refusal the guarded parser makes carries only its fixed
-    // class and position (README: parser errors expose only their class and position), never a key or a value.
+    // Plugin-authored refusals name the key; guarded parser errors expose only class and position.
     for (bag, key) in [
         ("", Some("none provided")),
         ("  \n", Some("none provided")),
@@ -707,8 +678,6 @@ fn a_bag_that_could_never_serve_is_refused_naming_the_key() {
             Some("`addr`"),
         ),
         (r#"{"addr":"https://v:8200","token":""}"#, Some("`token`")),
-        // A literal no request could send as the X-Vault-Token header (`sendable`) is refused at `check`, before
-        // the migrating boot lifts it into a file reference.
         (
             r#"{"addr":"https://v:8200","token":"hvs.abc\n"}"#,
             Some("`token`"),
@@ -764,12 +733,10 @@ fn a_bag_that_could_never_serve_is_refused_naming_the_key() {
             "{bag}: {err}"
         );
     }
-    // TAB is the one control a header value carries: the literal it is in still serves and is lifted.
+    // HTAB is allowed in HTTP header field values (RFC 9110).
     let tab = migrate::read(br#"{"addr":"https://v:8200","token":"hvs.a\tb"}"#).unwrap();
     assert!(matches!(&tab.token, TokenSource::Literal(s) if s.as_slice() == b"hvs.a\tb"));
 }
-
-// ---- the schemas agree with the parsers ----
 
 fn schema(text: &str) -> jsonschema::Validator {
     jsonschema::validator_for(&serde_json::from_str(text).unwrap()).unwrap()
@@ -834,8 +801,6 @@ fn the_reference_schema_accepts_what_parse_accepts_on_path_and_field() {
     }
 }
 
-// ---- parser errors never quote the input ----
-
 #[test]
 fn a_parse_error_never_quotes_the_body_the_bag_or_the_reference() {
     const CANARY: &str = "CANARY-s3cret-value-xyz";
@@ -854,26 +819,21 @@ fn a_parse_error_never_quotes_the_body_the_bag_or_the_reference() {
     let e = reference::parse(format!(r#"{{"path":"{CANARY}","field":"{CANARY}" oops"#).as_bytes())
         .unwrap_err();
     assert!(!e.text().contains(CANARY), "{}", e.text());
-    // A string where the object belongs: serde quotes it (`invalid type: string "..."`), and `plain` redacts it.
     let e = reference::parse(format!(r#""{CANARY}""#).as_bytes()).unwrap_err();
     refused(&e, R_INVALID);
     assert!(e.text().contains("<redacted>"), "{}", e.text());
     assert!(!e.text().contains(CANARY), "{}", e.text());
 }
 
-// ---- the lease fact (secret 3.0: F_LEASE_S is set by this image) ----
-
 #[test]
 fn a_positive_lease_duration_is_the_lease_in_seconds() {
     let body = r#"{"request_id":"r","lease_id":"database/creds/app/abc","renewable":true,"lease_duration":3600,"data":{"data":{"api_key":"sk-live"}}}"#;
     assert_eq!(lease_s(body.as_bytes()), Some(3600));
-    // The material of the same body is unchanged by the lease read.
     assert_eq!(ok(200, body).unwrap(), b"sk-live");
 }
 
 #[test]
 fn a_kv2_read_states_no_lease() {
-    // Vault writes `lease_duration: 0` on a KV v2 version: not leased, so no fact and core's own TTL applies.
     let body = r#"{"lease_id":"","renewable":false,"lease_duration":0,"data":{"data":{"api_key":"sk-live"}}}"#;
     assert_eq!(lease_s(body.as_bytes()), None);
     assert_eq!(lease_s(kv2(r#"{"api_key":"sk-live"}"#).as_bytes()), None);
@@ -895,15 +855,12 @@ fn a_lease_that_is_not_a_positive_whole_number_is_no_lease() {
         let body = format!(r#"{{"lease_duration":{stated},"data":{{"data":{{"k":"v"}}}}}}"#);
         assert_eq!(lease_s(body.as_bytes()), None, "{stated}");
     }
-    // The largest whole number of seconds a FACT can carry is carried as written.
     let body = r#"{"lease_duration":18446744073709551615,"data":{"data":{"k":"v"}}}"#;
     assert_eq!(lease_s(body.as_bytes()), Some(u64::MAX));
 }
 
 #[test]
 fn a_nested_lease_duration_is_not_the_reads_lease() {
-    // Only the response's own top-level field is the lease; a secret that happens to hold a key of that name
-    // states nothing about custody.
     let body = r#"{"data":{"lease_duration":60,"data":{"lease_duration":"120","k":"v"}}}"#;
     assert_eq!(lease_s(body.as_bytes()), None);
 }

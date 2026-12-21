@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The plugin's wire, byte for byte: the golden transcript (`wire_golden.txt`) of every crossing core makes into this
-//! image (describe, check, open with its settled answer, every resolve and every NEED step: the SECRET for the token,
-//! the FETCH, a value with its lease, every refusal) was recorded from the image before its port to the typed
-//! interface, and the image must answer exactly it. A changed byte fails here with the transcript.
+//! Byte-for-byte wire transcript regression tests against `wire_golden.txt`.
 
 mod golden;
 
 use busbar_plugin_sdk::need::{need_status, op};
 
 const SETTINGS: &[u8] = br#"{"addr":"https://vault.example:8200","token":{"$secret":1}}"#;
-/// The 1.5.5 shape: a literal token and `timeout_secs`, which `open` converts (CONFIG, CORE_CFG LIMITS and LIFT).
+// Legacy config with literal token and timeout_secs to exercise migration on open.
 const LEGACY: &[u8] =
     br#"{"addr":"https://vault.example:8200","token":"s.literal","timeout_secs":5}"#;
 

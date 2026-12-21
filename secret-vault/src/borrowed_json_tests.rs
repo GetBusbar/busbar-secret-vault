@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Freeze the existing typed migration and checked-skip response contracts separately.
-//! Functional fixtures use public synthetic text; The Q24 wipe-proof tests moved out with busbar-plugin-test (see the MR inventory).
+//! Regression tests for borrowed-JSON response scanning and settings migration edge cases.
 
 use crate::{judge, migrate};
 use busbar_plugin_sdk::fail::{
@@ -13,8 +12,7 @@ use busbar_plugin_sdk::secure::SecureVec;
 use busbar_plugin_sdk::types::Status;
 use sonic_rs::JsonValueTrait as _;
 
-/// An answer's class: its status and its code. A code alone does not tell them apart (R_NOT_FOUND and F_PROTOCOL
-/// are both 3), and a refusal is final where a failure is retried.
+/// `(status, code)` pair: codes overlap across `REFUSED` and `FAILED` (e.g. `R_NOT_FOUND` == `F_PROTOCOL` == 3).
 type Class = (Status, u32);
 const INVALID: Class = (Status::REFUSED, R_INVALID);
 const NOT_FOUND: Class = (Status::REFUSED, R_NOT_FOUND);
@@ -36,15 +34,13 @@ fn extract(body: &[u8]) -> Result<SecureVec, busbar_plugin_sdk::fail::Fail> {
     )
 }
 
-/// What the port answers for `body`, in the oracle's terms.
 fn ported(body: &[u8]) -> Result<String, Class> {
     extract(body)
         .map(|value| String::from_utf8(value.to_vec()).unwrap())
         .map_err(|error| (error.status(), error.code()))
 }
 
-// The pre-port selector, intentionally retained only as a functional compatibility oracle.
-// It is never called with a Q24 canary: LazyValue and String do not provide custody.
+// Compatibility oracle using sonic_rs::get (never used in production; LazyValue lacks wiping custody).
 fn original_selection(body: &[u8]) -> Result<String, Class> {
     match sonic_rs::get(body, std::iter::empty::<&str>()) {
         Ok(root) if root.is_object() => {}
@@ -131,8 +127,7 @@ fn response_checked_skip_depth_remains_independent_of_native_dom_limits() {
 
 #[test]
 fn original_response_checked_skip_accepts_trailing_input_and_undecoded_unicode() {
-    // These are the old get API's actual boundaries, even where they are more permissive than
-    // from_slice_borrowed. A custody port may not silently tighten them.
+    // Preserve sonic_rs::get's checked-skip permissiveness for trailing bytes and undecoded escapes.
     let bodies: [&[u8]; 6] = [
         br#"{"data":{"data":{"key":"value"}}} trailing"#,
         br#"{"data":{"data":{"key":"value"}},"ignored":"\ud800"}"#,
@@ -223,8 +218,7 @@ fn migration_typed_shape_duplicate_null_unknown_and_numeric_rules_are_retained()
         r#"{"addr":"https://v","token":{"$secret":1,"other":"hidden"}}"#,
         r#"{"addr":"https://v","token":"value","unknown":{"x":"\u0061"}}"#,
         r#"{"addr":"https://v","token":"value","ca_cert_pem":null,"ca_cert_pem":null}"#,
-        // A written `timeout_secs` must hold a whole number: null is refused, never read as absent
-        // (settings.schema.json: canonical JSON integer numeral, minimum 1; fractional/exponential rejected).
+        // Explicit `timeout_secs: null` is refused, not treated as absent.
         r#"{"addr":"https://v","token":{"$secret":1},"timeout_secs":null}"#,
         r#"{"addr":"https://v","token":"value","timeout_secs":null,"timeout_secs":1}"#,
         r#"{"addr":"https://v","token":"value","timeout_secs":"\u0031"}"#,

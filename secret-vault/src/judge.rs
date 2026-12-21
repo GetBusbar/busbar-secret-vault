@@ -1,18 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Judging one FETCH answer for a read of `field` at `vault_path` from `url`, in this order: 404, 401/403, 429,
-//! 5xx, the body cap, 3xx (a redirect is never followed), unsolicited 206, any other non-2xx, then the JSON,
-//! the KV v2 shape and the field. Core owns what a status means for retries and caching (IF §12.3); this module
-//! only states the backend's facts (`FACT_BACKEND_STATUS`, `FACT_RETRY_AFTER_S`) on a FAILED answer.
-//!
-//! One single-pass iterative scan validates the response's first JSON value, locates `data.data.<field>`, and
-//! captures the top-level `lease_duration` without heap-allocating error excerpts or key scratch. Only
-//! `data.data.<field>` is decoded, into a wiped buffer; every other value is skipped in place and never copied.
-//! A selected string is the material; a non-string value is written as its JSON text (1.5.5 printed the value
-//! it parsed), compacted. No refusal carries the token, the material, the body or the names of the fields it
-//! holds. An empty or null field is refused, never resolved empty. Every read of a body wipes the stack it used
-//! on every exit, so no piece of the secret the reader spilled there outlives the read.
+//! Evaluates Vault KV v2 FETCH replies in precedence order (404, 401/403, 429, 5xx, size cap, 3xx, 206, non-2xx, JSON).
+//! Single-pass iterative scan extracts `data.data.<field>` and `lease_duration` without copying skipped values, leaking body text, or leaving stack residue.
 
 use busbar_plugin_sdk::fail::{
     fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S},
@@ -22,12 +12,9 @@ use busbar_plugin_sdk::fail::{
 };
 use busbar_plugin_sdk::secure::SecureVec;
 
-/// Upper bound on a Vault KV v2 response body: generous headroom over a handful of short fields, while bounding
-/// the allocation against a hostile or misbehaving endpoint. The FETCH asks for one byte more, so a complete
-/// at-limit reply is told from an oversized one.
+/// Max Vault response body; FETCH asks for `MAX_RESPONSE_BYTES + 1` to distinguish at-limit from oversized.
 pub(crate) const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
-/// `http`'s status rendering (`"404 Not Found"`).
 fn status_text(status: u16) -> String {
     match http::StatusCode::from_u16(status) {
         Ok(s) => s.to_string(),
@@ -35,12 +22,7 @@ fn status_text(status: u16) -> String {
     }
 }
 
-/// What `take` makes of the material a read yielded, or the classified refusal; its text never carries the token
-/// or the material. `take` is lent the material once: a plain string straight out of `body`, never copied here.
-///
-/// # Errors
-/// REFUSED `R_NOT_FOUND`, `R_DENIED` or `R_INVALID`; FAILED `F_BUSY`, `F_UPSTREAM`, `F_LIMIT`, `F_PROTOCOL` or
-/// `F_INTERNAL`.
+/// Judges a FETCH reply and lends extracted secret bytes to `take` (test helper).
 #[cfg(test)]
 pub(crate) fn judge<T>(
     vault_path: &str,
@@ -62,12 +44,8 @@ pub(crate) fn judge<T>(
     )
 }
 
-/// Like [`judge`], but also supplies the top-level `lease_duration` (when positive) collected in the same
-/// guarded response parse and stack wipe.
-///
-/// # Errors
-/// REFUSED `R_NOT_FOUND`, `R_DENIED` or `R_INVALID`; FAILED `F_BUSY`, `F_UPSTREAM`, `F_LIMIT`, `F_PROTOCOL` or
-/// `F_INTERNAL`.
+/// Judges a FETCH reply and lends extracted secret bytes plus optional positive `lease_duration` to `take`.
+/// Refusal text never carries tokens, secret material, or body bytes.
 pub(crate) fn judge_with_lease<T>(
     vault_path: &str,
     field: &str,
@@ -160,14 +138,11 @@ pub(crate) fn judge_with_lease<T>(
     extract(vault_path, field, body, take)
 }
 
-/// How many 4 KiB frames [`wipe_stack`] zeroes below a read of a reply body: the response scan and escaped
-/// string decoder can spill pieces of the body (the secret among them) into their stack frames, and nothing
-/// clears a frame when it returns. The engine measured that residue within 36 KiB of the caller for a flat
-/// document in an unoptimised build and wipes 64 KiB plus 6 KiB per nesting level for its own secret JSON
-/// reads; the read here walks `data`, `data`, `<field>` (three levels; container nesting is iterative), so 82 KiB.
+/// 4 KiB stack frames zeroed after body parsing to scrub secret residue across the 3-level scan
+/// (`data` -> `data` -> `<field>`; container nesting itself is iterative).
 const STACK_WIPE_FRAMES: usize = 21;
 
-/// Wipes the stack below its owner when it drops: on a return, on a refusal and on an unwind alike.
+/// Scrubs stack frames below this guard on every exit path, including panics.
 struct StackWipe;
 
 impl Drop for StackWipe {
@@ -176,8 +151,7 @@ impl Drop for StackWipe {
     }
 }
 
-/// Zero `frames` frames of 4 KiB, one below the other, below the caller. Each frame is observed after the
-/// inner call, so none is elided or reused before it is written.
+/// Zeroes `frames` 4 KiB stack frames sequentially; `black_box` prevents dead-store elision.
 #[inline(never)]
 fn wipe_stack(frames: usize) {
     let frame = [0_u8; 4096];
@@ -256,8 +230,7 @@ impl Slot {
     }
 }
 
-/// Inline bit-stack of open JSON containers (`true` = object, `false` = array). Stores up to 2,048 levels
-/// on the stack with zero heap allocations and only container-kind bits if deeper nesting overflows.
+/// Inline bit-stack of open JSON containers (`true` = object, `false` = array; up to 2,048 levels inline).
 struct BitStack {
     inline: [u64; 32],
     overflow: Vec<u64>,
@@ -669,9 +642,8 @@ impl<'a> ScanState<'a> {
     }
 }
 
-/// Validates the first complete JSON value in `body` in one iterative pass while collecting the first
-/// `data.data.<field>` token and the first top-level `lease_duration`. Trailing bytes after the first
-/// complete JSON value are ignored, matching the checked-skip response contract.
+/// Validates the first JSON value iteratively and captures `data.data.<field>` and `lease_duration`.
+/// Trailing bytes after the first complete JSON value are ignored.
 fn scan_response<'a>(body: &'a [u8], field: Option<&str>) -> Result<Scanned<'a>, ScanError> {
     let mut s = Scanner::new(body);
     let mut st = ScanState::new();
@@ -806,7 +778,6 @@ fn scan_response<'a>(body: &'a [u8], field: Option<&str>) -> Result<Scanned<'a>,
     })
 }
 
-/// `data.data.<field>` and top-level `lease_duration` of the KV v2 body, lent to `take`.
 fn extract<T>(
     vault_path: &str,
     field: &str,
@@ -850,8 +821,7 @@ fn extract<T>(
     if !has_escape {
         return Ok(take(inner, scanned.lease_s));
     }
-    // An escaped string is decoded into a wiped buffer the size of its JSON text (never longer than that text),
-    // and lent from there: no parser-owned or plain-heap copy of the material is made.
+    // Decode escaped strings into a wiped buffer bounded by raw JSON length; no plain-heap copy.
     let mut decoded = SecureVec::zeroed(raw.len());
     let text: &str = sonic_rs::from_slice_borrowed(raw, &mut decoded)
         .map_err(|_| not_json(vault_path, &"invalid JSON string escape"))?;
@@ -898,10 +868,7 @@ fn compact(raw: &[u8]) -> Result<Option<SecureVec>, Fail> {
     Ok(out)
 }
 
-/// The lease Vault states for a successful read: the top-level `lease_duration` of the response, in seconds,
-/// when it is a positive whole number. Vault writes `0` for a read that carries no lease (a KV v2 version is
-/// not leased) and omits nothing, so `0`, a missing field, a negative, a fraction and a non-number all mean
-/// "no lease stated": the answer then carries no `F_LEASE_S` fact and core applies its own TTL.
+/// Extracts positive top-level `lease_duration` seconds; Vault uses `0` for unleased KV v2 reads.
 #[cfg(test)]
 pub(crate) fn lease_s(body: &[u8]) -> Option<u64> {
     let _wipe = StackWipe;

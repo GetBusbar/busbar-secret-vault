@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! Release-candidate promise tests (rc1 suite): the plugin resolves a config secret reference from a
-//! HashiCorp Vault KV v2 mount. The plugin opens no socket: it asks the host for a SECRET (the
-//! token) and a FETCH (the read) and judges the reply. Vault is therefore an in-process fake that
-//! answers the FETCH with a real KV v2 read body (`{"data":{"data":{..},"metadata":{..}}}`), driven
-//! through the linked image's real entries by the wire-golden recorder.
+//! End-to-end KV v2 secret resolution tests against an in-process fake Vault via wire transcripts.
 
 mod golden;
 
@@ -13,10 +9,8 @@ use busbar_plugin_sdk::need::op;
 
 const SETTINGS: &[u8] = br#"{"addr":"https://vault.example:8200","token":{"$secret":1}}"#;
 
-/// What `GET /v1/kv/data/app` answers on a KV v2 mount: two fields and the version metadata.
 const KV_V2_READ: &[u8] = br#"{"request_id":"r1","lease_id":"","renewable":false,"lease_duration":600,"data":{"data":{"password":"hunter2","username":"svc-busbar"},"metadata":{"version":3,"destroyed":false}}}"#;
 
-/// One resolve's outcome out of the recorder's transcript: the status and answer bytes of `label`.
 fn crossing(transcript: &str, label: &str) -> (u32, Vec<u8>) {
     let prefix = format!("{label} ");
     let line = transcript
@@ -39,8 +33,6 @@ fn has(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-/// Resolve each reference against the fake Vault. Returns the transcript and the NEEDs the plugin
-/// asked the host (the token SECRET then the FETCH, per reference).
 fn resolve_against_fake_vault(refs: &[&[u8]]) -> (String, Vec<Vec<u8>>) {
     let mut answers = Vec::new();
     for _ in refs {
@@ -65,7 +57,6 @@ fn resolve_against_fake_vault(refs: &[&[u8]]) -> (String, Vec<Vec<u8>>) {
 #[test]
 fn promise_vault_resolves_a_kv_v2_secret_field_by_hash_suffix() {
     let (transcript, needs) = resolve_against_fake_vault(&[br#"{"path":"kv/data/app#password"}"#]);
-    // The plugin asked Vault's KV v2 read API for the entry, authenticating with the token.
     let fetch = &needs[1];
     assert!(
         has(fetch, b"GEThttps://vault.example:8200/v1/kv/data/app"),
@@ -73,7 +64,6 @@ fn promise_vault_resolves_a_kv_v2_secret_field_by_hash_suffix() {
     );
     assert!(has(fetch, b"X-Vault-Token"));
     assert!(has(fetch, b"s.token"));
-    // It resolved the named field's value, and nothing else from the read.
     let (status, value) = crossing(&transcript, "resolve.0.2");
     assert_eq!(status, 0, "the resolve succeeds");
     assert!(has(&value, b"hunter2"));
