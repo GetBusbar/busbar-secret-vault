@@ -1,45 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2026 Busbar Inc and contributors
 
-//! The **HashiCorp Vault** backend for busbar's `kind: secret` plugin family, on the MIN-3 plugin ABI
-//! (`busbar-plugin-abi`). This crate is the logic; the dropped-in `cdylib` is the sibling
-//! `busbar-secret-vault-plugin` crate, which exports [`PLUGIN`].
-//!
-//! ## What it does
-//!
-//! Reads one field out of a Vault [KV v2 secrets
-//! engine](https://developer.hashicorp.com/vault/docs/secrets/kv/kv-v2) entry over Vault's HTTP API, through the
-//! host's FETCH Need:
-//!
-//! ```text
-//! GET {addr}/v1/{path}          Header: X-Vault-Token: <token>
-//! => { "data": { "data": { "<field>": "...", ... }, "metadata": {...} } }
-//! ```
-//!
-//! `path` is the FULL v1 API path including the KV v2 `data/` segment the engine requires (e.g.
-//! `kv/data/app` for a `kv/` mount holding a secret at `app`); this crate never prepends a mount or a
-//! `data/` segment, and a path that climbs out of `{addr}/v1/` is refused. A reference names the field with a
-//! `#field` suffix on `path` or a `field` key (see [`reference`]).
-//!
-//! ## What core does instead (IF §12)
-//!
-//! The plugin opens no socket and holds no timer, cache, retry or redaction. Custody caches, retries and scrubs;
-//! TLS, redirects (never followed), the call timeout (`limits.timeout_ms`) and transport security are the
-//! connector's. The token is a secret handle (`{"$secret": n}` at `/token`) resolved by a SECRET Need on each
-//! call and never held (only the 1.5.5 literal of a converting boot is held, wiped on drop); the operator CA is
-//! a trust handle (`$trust`, `/ca_cert_pem`) the FETCH names. `check` states the one endpoint this config will
-//! FETCH (TRANSPORT-SECURITY-POLICY §5); core judges it.
-//!
-//! ## Open is the migration (IF §47)
-//!
-//! `open` accepts the 1.5.5 bag too (`timeout_secs`, a literal `token`) and answers the canonical bag, the
-//! `limits.timeout_ms` fragment and the CORE_CFG(LIFT) for the literal through `settled` (see [`migrate`]).
-//!
-//! ## Errors
-//!
-//! Fail-closed and specific: a 404, a 401/403, a 429 and a 5xx are distinct, human-readable answers
-//! (see [`judge`]). No refusal carries the token, the material or any text of Vault's reply; an empty field is
-//! refused, never resolved empty.
+//! HashiCorp Vault KV v2 backend for busbar's `kind: secret` plugin family.
+//! Reads one field via host `FETCH`/`SECRET` needs; core owns sockets, TLS, caching, retries, and scrubbing.
 
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
@@ -67,18 +30,16 @@ use migrate::{Settled, TokenSource, CA_POINTER, TOKEN_POINTER};
 
 busbar_plugin_sdk::typed_plugin!(Secret, Vault, former_names: "vault,busbar-hashicorp-vault");
 
-/// The JSON Schema of the bag (IF §7.2 D_SCHEMA): every shape `check` and `open` accept, current and older.
+/// Instance settings schema (current and legacy shapes).
 const SETTINGS_SCHEMA: &str = include_str!("settings.schema.json");
-/// The JSON Schema of one reference's `settings` (IF §8.2 D_REF_SCHEMA): what core's binder checks before any
-/// resolve. The `#field` rule needs the whole `path`, so `resolve` judges it.
+/// Reference settings schema; `#field` syntax requires the full path and is validated in `resolve`.
 const REFERENCE_SCHEMA: &str = include_str!("reference.schema.json");
 
-/// The header of the request that carries the token.
 const TOKEN_HEADER: &str = "X-Vault-Token";
 
-/// One instance: where Vault's API is, how to get the token, which CA to add, and what `open` converted.
+/// HashiCorp Vault secret source plugin instance.
 pub struct Vault {
-    /// `{addr}/v1/`, the prefix of every request URL ([`reference::api`]).
+    /// Normalized `{addr}/v1/` request prefix.
     api: String,
     token: TokenSource,
     trust: TrustHandle,
@@ -103,8 +64,7 @@ impl Plugin for Vault {
     }
 
     fn check(_cx: Ctx<'_>, settings: &[u8], ends: &mut Endpoints<'_>) -> Result<(), Fail> {
-        // The endpoint is the prefix every read is built on ([`reference::api`]), as the url crate writes it, so the
-        // host core judges is the host a read goes to (`http://2852039166` is read as `http://169.254.169.254`).
+        // Report the normalized URL prefix so core judges the exact host requests dial (e.g. decimal IPs).
         let base = migrate::read(settings)
             .map_err(|text| Fail::refused_because(R_CONFIG, text))?
             .base;
@@ -120,7 +80,6 @@ impl Plugin for Vault {
 }
 
 impl Secret for Vault {
-    /// The reference read and the URL built before any host I/O: what `fetch` needs.
     type Pending = (reference::Selection, String);
     const REF_SCHEMA: &'static str = REFERENCE_SCHEMA;
 
@@ -142,7 +101,6 @@ impl Secret for Vault {
         out: &mut Value<'_>,
     ) -> Result<(), Fail> {
         let (vault_path, field) = selection.parts();
-        // The token for this one request: custody's, by handle, or the 1.x literal of the converting boot, lent.
         let held;
         let token: &[u8] = match &self.token {
             TokenSource::Handle(handle) => {
@@ -170,8 +128,7 @@ impl Secret for Vault {
         } else {
             None
         };
-        // The value and the backend's one fact: the lease Vault stated for this read (secret 3.0, E.6),
-        // collected in one guarded response parse and stack wipe. Core alone turns the lease into a cache TTL.
+        // Extract value and optional Vault lease in one stack-wiped pass; core maps lease to TTL.
         judge::judge_with_lease(
             vault_path,
             field,
@@ -187,8 +144,7 @@ impl Secret for Vault {
     }
 }
 
-/// Whether `token` can be sent as the `X-Vault-Token` header: non-empty and free of control characters (every
-/// C0 control but TAB, and DEL: RFC 9110 field values cannot carry them).
+/// Validates `token` is non-empty and valid as an RFC 9110 `X-Vault-Token` header value.
 fn sendable(token: &[u8]) -> Result<(), Fail> {
     if token.is_empty() {
         return Err(Fail::refused_because(
@@ -206,14 +162,12 @@ fn sendable(token: &[u8]) -> Result<(), Fail> {
     Ok(())
 }
 
-/// Whether `token` holds a byte no header field value can carry: a C0 control other than TAB, or DEL. Shared by
-/// [`sendable`] and `migrate::read`, so `check` refuses an inline literal that no request could send.
+/// Returns true if `token` has a C0 control (except HTAB) or DEL; shared by `sendable` and `migrate::read`.
 pub(crate) fn has_control_byte(token: &[u8]) -> bool {
     token.iter().any(|&b| (b < 0x20 && b != b'\t') || b == 0x7F)
 }
 
-/// The SECRET Need for the token did not answer: Vault was never asked, so the text names the token, not Vault,
-/// and a token custody cannot find is the instance's config, not a missing secret at the reference's path.
+/// Maps token-resolution errors without blaming Vault (missing token is `R_CONFIG`, not `R_NOT_FOUND`).
 fn token_fail(error: NeedErr) -> Fail {
     const WHY: &str = "the Vault token (`token`) could not be resolved";
     match error {
@@ -231,7 +185,7 @@ fn token_fail(error: NeedErr) -> Fail {
     }
 }
 
-/// A Need that did not answer: names the configured request URL, never the host's reason beyond its class.
+/// Maps host FETCH errors without exposing host internals beyond the error class.
 fn transport_fail(url: &str, error: NeedErr) -> Fail {
     let (code, why) = match error {
         NeedErr::Denied => {
@@ -244,7 +198,7 @@ fn transport_fail(url: &str, error: NeedErr) -> Fail {
         NeedErr::Unavailable | NeedErr::Closed | NeedErr::Tls => {
             (F_UNAVAILABLE, "Vault is unreachable or its TLS failed")
         }
-        // The host stops a reply past `max_body` before its status reaches `judge`: the body cap, named here.
+        // Host aborts replies past `max_body` before status reaches `judge`.
         NeedErr::Limit => {
             let cap = judge::MAX_RESPONSE_BYTES;
             return Fail::failed_because(
@@ -259,9 +213,7 @@ fn transport_fail(url: &str, error: NeedErr) -> Fail {
     Fail::failed_because(code, format!("request to Vault ({url}) failed: {why}"))
 }
 
-/// The `Retry-After` a 429 states, in whole seconds: the header by any case, stripped of RFC 9110 HTTP OWS
-/// (`SP` / `HTAB`), and consisting only of ASCII digits fitting in `u64`; anything else (signs, whitespace other
-/// than `SP`/`HTAB`, empty values, HTTP-dates, or overflow) is no hint.
+/// Parses numeric `Retry-After` seconds per RFC 9110 (case-insensitive header, SP/HTAB OWS only).
 fn retry_after_s<N: AsRef<str>, V: AsRef<[u8]>>(headers: &[(N, V)]) -> Option<u64> {
     headers
         .iter()
