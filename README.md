@@ -230,7 +230,7 @@ resolved to. `rust-toolchain.toml` pins the toolchain.
 ```sh
 cargo build --release --locked -p busbar-secret-vault-plugin   # target/release/libbusbar_secret_vault_plugin.{so,dylib}
 cargo test --release --workspace --locked
-cargo clippy --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo fmt --all -- --check
 ```
 
