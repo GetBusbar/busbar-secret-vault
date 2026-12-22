@@ -19,7 +19,8 @@ crate-type = ["rlib"]
 golden = ["busbar-plugin-sdk/host"]
 
 [dependencies]
-# The ONE busbar crate a plugin names (rule 1a), pinned by git rev to `.busbar-ref`. Feature `json`: the sdk's
+# The ONE busbar crate a plugin names (rule 1a), selected by the tag named in `.busbar-ref` (currently
+# `engine-green`); Cargo.lock pins the resolved commit. Feature `json`: the sdk's
 # JSON seam (DEP-3), which also makes heal render core's [patch.crates-io] sonic-rs fork row; the borrowed decode
 # into a wiped buffer (`from_slice_borrowed`) and the guarded writer (`to_writer_io`) are that fork's.
 busbar-plugin-sdk = { workspace = true, features = ["json"] }
