@@ -204,7 +204,7 @@ fn tokens(src: &str) -> Vec<(usize, Tok)> {
             ('\n', _, _) => line += 1,
             ('/', Some('/'), _) => skip_to(&mut chars, &mut line, "\n"),
             ('/', Some('*'), _) => skip_to(&mut chars, &mut line, "*/"),
-            ('"', _, _) => skip_string(&mut chars, &mut line, 0),
+            ('"', _, _) => skip_string(&mut chars, &mut line, None),
             ('\'', Some('\\'), _) => skip_to(&mut chars, &mut line, "'"),
             ('\'', Some(_), Some('\'')) => {
                 chars.nth(1);
@@ -235,7 +235,7 @@ fn tokens(src: &str) -> Vec<(usize, Tok)> {
                             chars.next();
                         }
                         chars.next();
-                        skip_string(&mut chars, &mut line, hashes);
+                        skip_string(&mut chars, &mut line, Some(hashes));
                         continue;
                     }
                     if word == "r" && hashes == 1 {
@@ -273,14 +273,15 @@ fn skip_to(chars: &mut Chars<'_>, line: &mut usize, end: &str) {
     }
 }
 
-fn skip_string(chars: &mut Chars<'_>, line: &mut usize, hashes: usize) {
+// `raw` is the hash count of a raw string, `None` for an ordinary one: only the latter has escapes.
+fn skip_string(chars: &mut Chars<'_>, line: &mut usize, raw: Option<usize>) {
     while let Some(c) = chars.next() {
         match c {
-            '\\' if hashes == 0 => {
+            '\\' if raw.is_none() => {
                 chars.next();
             }
             '\n' => *line += 1,
-            '"' if (0..hashes).all(|_| chars.next_if_eq(&'#').is_some()) => return,
+            '"' if (0..raw.unwrap_or(0)).all(|_| chars.next_if_eq(&'#').is_some()) => return,
             _ => {}
         }
     }
