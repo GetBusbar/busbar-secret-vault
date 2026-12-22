@@ -374,6 +374,10 @@ fn the_scan_finds_a_wire_path_however_it_is_named() {
             "use crate::sdk::{wire};",
         ],
         &["fn f() { let _ = r#type; }\nuse busbar_plugin_sdk::records::tag;"],
+        &["fn f() { let _ = r\"\\\"; }\nuse busbar_plugin_sdk::records::tag;"],
+        &["fn f() { let _ = br\"\\\"; }\nuse busbar_plugin_sdk::records::tag;"],
+        &["fn f() { let _ = cr\"\\\"; }\nuse busbar_plugin_sdk::records::tag;"],
+        &["fn f() { let _ = \"\\\"\"; }\nuse busbar_plugin_sdk::records::tag;"],
     ] {
         assert!(!named(files).is_empty(), "{files:?}");
     }
