@@ -314,10 +314,6 @@ mod plain_tests {
             (r#"{"addr":"https://v:8200","token":-424242}"#, "424242"),
             (r#"{"addr":"https://v:8200","token":3.14159}"#, "3.14159"),
             (r#"{"addr":"https://v:8200","token":true}"#, "true"),
-            (
-                r#"{"addr":"https://v:8200","token":{"$secret":99999}}"#,
-                "99999",
-            ),
             (r#"{"addr":8675309,"token":{"$secret":1}}"#, "8675309"),
             (
                 r#"{"addr":"https://v:8200","token":{"$secret":1},"timeout_secs":-77777}"#,
@@ -332,6 +328,11 @@ mod plain_tests {
             assert!(err.contains(" at line "), "{bag}: {err}");
             assert!(!err.contains(canary), "{bag} leaked {canary}: {err}");
         }
+        let err = migrate::read(br#"{"addr":"https://v:8200","token":{"$secret":99999}}"#)
+            .err()
+            .expect("an out-of-range handle is refused");
+        assert!(err.contains("`token.$secret`"), "{err}");
+        assert!(!err.contains("99999"), "{err}");
 
         for (raw, canary) in [
             (r#"{"path":987654321}"#, "987654321"),

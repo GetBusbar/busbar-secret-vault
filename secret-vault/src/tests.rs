@@ -180,6 +180,34 @@ fn url_parsed_whole(addr: &str, path: &str) -> Option<String> {
 }
 
 #[test]
+fn an_at_sign_or_query_backslash_core_would_refuse_is_percent_encoded() {
+    for (addr, path, want) in [
+        (
+            "https://vault.internal:8200",
+            "kv/data/users/alice@example.com",
+            "https://vault.internal:8200/v1/kv/data/users/alice%40example.com",
+        ),
+        (
+            "https://gw.example/vault",
+            "kv/data/@a@/b?by=c@d",
+            "https://gw.example/vault/v1/kv/data/%40a%40/b?by=c%40d",
+        ),
+        (
+            "https://vault.internal:8200",
+            r"kv/data/x?a=\b",
+            "https://vault.internal:8200/v1/kv/data/x?a=%5Cb",
+        ),
+        (
+            "https://vault.internal:8200",
+            "kv/data/users/alice%40example.com",
+            "https://vault.internal:8200/v1/kv/data/users/alice%40example.com",
+        ),
+    ] {
+        assert_eq!(url_of(addr, path).unwrap(), want, "{path}");
+    }
+}
+
+#[test]
 fn the_request_url_is_the_one_the_whole_parse_gave() {
     let addrs = [
         "https://vault.example:8200",
@@ -496,8 +524,14 @@ fn a_need_that_did_not_answer_keeps_its_class_and_names_what_failed() {
     let limit = crate::transport_fail(URL, NeedErr::Limit);
     failed(&limit, F_LIMIT);
     assert!(limit.text().contains(URL), "{}", limit.text());
+    // The host's limit covers the headers too, so a reply can hit it with its body within the body cap.
     assert!(
-        limit.text().contains(&MAX_RESPONSE_BYTES.to_string()),
+        limit.text().contains("(body and headers)"),
+        "{}",
+        limit.text()
+    );
+    assert!(
+        !limit.text().contains(&MAX_RESPONSE_BYTES.to_string()),
         "{}",
         limit.text()
     );
@@ -666,8 +700,17 @@ fn a_bag_that_could_never_serve_is_refused_naming_the_key() {
         ("", Some("none provided")),
         ("  \n", Some("none provided")),
         ("[]", None),
-        (r#"{"token":{"$secret":1}}"#, None),
-        (r#"{"addr":"https://v:8200"}"#, None),
+        ("{}", Some("`addr` and `token`")),
+        (r#"{"token":{"$secret":1}}"#, Some("`addr`")),
+        (r#"{"addr":"https://v:8200"}"#, Some("`token`")),
+        (
+            r#"{"addr":"https://v:8200","token":{"$secret":0}}"#,
+            Some("`token.$secret`"),
+        ),
+        (
+            r#"{"addr":"https://v:8200","token":{"$secret":65536}}"#,
+            Some("`token.$secret`"),
+        ),
         (r#"{"addr":7,"token":{"$secret":1}}"#, None),
         (
             r#"{"addr":"ftp://v","token":{"$secret":1}}"#,
