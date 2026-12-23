@@ -12,7 +12,7 @@ use busbar_plugin_sdk::fail::{
 use busbar_plugin_sdk::typed::CoreSection;
 use busbar_plugin_sdk::types::Status;
 
-use crate::judge::{judge, judge_with_lease, lease_s, MAX_RESPONSE_BYTES};
+use crate::judge::{judge, judge_with_lease, lease_s, stack_wipes, MAX_RESPONSE_BYTES};
 use crate::migrate::{self, TokenSource};
 use crate::reference::{self, api, base, is_a_server_url, request_url};
 
@@ -436,6 +436,63 @@ fn a_missing_field_is_not_found_and_a_non_kv2_body_is_invalid() {
     }
     failed(&ok(200, "<html>nope</html>").unwrap_err(), F_PROTOCOL);
     failed(&ok(200, "").unwrap_err(), F_PROTOCOL);
+}
+
+#[test]
+fn a_member_after_data_data_closes_is_never_the_field() {
+    let metadata = br#"{"data":{"data":{"other":"x"},"metadata":{"version":3}}}"#;
+    let err = judge("p", "version", URL, 200, None, metadata, |_| ()).unwrap_err();
+    refused(&err, R_NOT_FOUND);
+    let sibling = r#"{"data":{},"x":{"data":{"api_key":"v"}}}"#;
+    refused(&ok(200, sibling).unwrap_err(), R_INVALID);
+}
+
+#[test]
+fn a_raw_control_byte_in_any_string_is_not_json() {
+    for control in [0x00_u8, b'\n', 0x1f] {
+        for (head, tail) in [
+            (r#"{"data":{"data":{"api_key":"sk"#, r#"x"}}}"#),
+            (r#"{"data":{"data":{"other":"a"#, r#"b","api_key":"sk"}}}"#),
+        ] {
+            let body = [head.as_bytes(), &[control], tail.as_bytes()].concat();
+            let err = ok_bytes(200, &body).expect_err(head);
+            failed(&err, F_PROTOCOL);
+            assert!(err.text().contains("control character"), "{}", err.text());
+        }
+    }
+}
+
+#[test]
+fn a_field_name_is_matched_through_every_simple_escape() {
+    for (escape, decoded) in [
+        (r#"\""#, '"'),
+        (r"\\", '\\'),
+        (r"\/", '/'),
+        (r"\b", '\u{8}'),
+        (r"\f", '\u{c}'),
+        (r"\n", '\n'),
+        (r"\r", '\r'),
+        (r"\t", '\t'),
+    ] {
+        let body = kv2(&format!(r#"{{"DOMAIN{escape}user":"sk"}}"#));
+        let field = format!("DOMAIN{decoded}user");
+        let got = judge("p", &field, URL, 200, None, body.as_bytes(), <[u8]>::to_vec);
+        assert_eq!(got.expect(escape), b"sk", "{escape}");
+    }
+}
+
+#[test]
+fn the_stack_is_wiped_after_the_parse_and_the_value_is_taken() {
+    let body = kv2(r#"{"api_key":"sk"}"#);
+    let before = stack_wipes();
+    let taking = judge("p", "api_key", URL, 200, None, body.as_bytes(), |_| {
+        stack_wipes()
+    })
+    .unwrap();
+    assert_eq!(taking, before, "no wipe before the value is taken");
+    assert_eq!(stack_wipes(), before + 1);
+    failed(&ok(200, "{").unwrap_err(), F_PROTOCOL);
+    assert_eq!(stack_wipes(), before + 2, "a refused parse wipes too");
 }
 
 #[test]
