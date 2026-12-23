@@ -37,7 +37,7 @@ impl<'de: 'a, 'a> Deserialize<'de> for Token<'a> {
     }
 }
 
-/// Decodes a token string or `{"$secret": 1..=65535}` without quoting values in errors.
+/// Decodes a token string or `{"$secret": n}`; `read` checks the range, because the SDK reader discards visitor text.
 struct TokenVisitor;
 
 impl<'de> Visitor<'de> for TokenVisitor {
@@ -47,63 +47,21 @@ impl<'de> Visitor<'de> for TokenVisitor {
         f.write_str("a `{\"$secret\": n}` handle or a token string")
     }
 
-    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
-        Err(de::Error::invalid_type(Unexpected::Other("boolean"), &self))
-    }
-
-    fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
-        Err(de::Error::invalid_type(Unexpected::Other("integer"), &self))
-    }
-
-    fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
-        Err(de::Error::invalid_type(Unexpected::Other("integer"), &self))
-    }
-
-    fn visit_i128<E: de::Error>(self, _: i128) -> Result<Self::Value, E> {
-        Err(de::Error::invalid_type(Unexpected::Other("integer"), &self))
-    }
-
-    fn visit_u128<E: de::Error>(self, _: u128) -> Result<Self::Value, E> {
-        Err(de::Error::invalid_type(Unexpected::Other("integer"), &self))
-    }
-
-    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
-        Err(de::Error::invalid_type(
-            Unexpected::Other("floating point"),
-            &self,
-        ))
-    }
-
-    fn visit_char<E: de::Error>(self, _: char) -> Result<Self::Value, E> {
-        Err(de::Error::invalid_type(
-            Unexpected::Other("character"),
-            &self,
-        ))
-    }
-
     fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
         Ok(Token::Literal(v))
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut secret = None;
+        let mut secret: Option<u32> = None;
         while let Some(key) = map.next_key::<&str>()? {
             if key != "$secret" {
-                return Err(de::Error::custom(
-                    "a `token` handle has the one key `$secret`",
-                ));
+                // The SDK reader also presents a bare number as a map, so this is a wrong shape either way.
+                return Err(de::Error::invalid_type(Unexpected::Map, &self));
             }
             if secret.is_some() {
                 return Err(de::Error::duplicate_field("$secret"));
             }
-            let n: u32 = map.next_value()?;
-            if !(1..=MAX_HANDLE).contains(&n) {
-                return Err(de::Error::invalid_value(
-                    Unexpected::Other("out-of-range integer"),
-                    &"a `$secret` handle from 1 to 65535",
-                ));
-            }
-            secret = Some(n);
+            secret = Some(map.next_value()?);
         }
         secret
             .map(|secret| Token::Handle { secret })
@@ -122,9 +80,11 @@ struct Trust {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Bag<'a> {
-    addr: &'a str,
-    #[serde(borrow)]
-    token: Token<'a>,
+    /// `addr` and `token` are required; `read` refuses their absence so the refusal can name them.
+    #[serde(borrow, default)]
+    addr: Option<&'a str>,
+    #[serde(borrow, default)]
+    token: Option<Token<'a>>,
     #[serde(default, deserialize_with = "trust_handle")]
     ca_cert_pem: Option<Trust>,
     /// Legacy request timeout in seconds; explicit `null` is rejected, not treated as absent.
@@ -192,10 +152,16 @@ pub(crate) fn read(config: &[u8]) -> Result<Read, String> {
     let crate::reference::Object(bag): crate::reference::Object<Bag<'_>> =
         busbar_plugin_sdk::json::from_slice_borrowed(config, &mut decoded)
             .map_err(|e| refuse(&crate::reference::plain(&e)))?;
-    if let Some(why) = crate::reference::addr_refusal(bag.addr) {
+    let (addr, token) = match (bag.addr, &bag.token) {
+        (Some(addr), Some(token)) => (addr, token),
+        (None, None) => return Err(refuse("`addr` and `token` are required")),
+        (None, Some(_)) => return Err(refuse("`addr` is required")),
+        (Some(_), None) => return Err(refuse("`token` is required")),
+    };
+    if let Some(why) = crate::reference::addr_refusal(addr) {
         return Err(refuse(why));
     }
-    let base = crate::reference::base(bag.addr);
+    let base = crate::reference::base(addr);
     if !crate::reference::is_a_server_url(&base) {
         return Err(refuse(
             "`addr` must be an http:// or https:// URL naming the Vault server (e.g. https://vault.internal:8200), \
@@ -205,10 +171,13 @@ pub(crate) fn read(config: &[u8]) -> Result<Read, String> {
     if bag.timeout_secs == Some(0) {
         return Err(refuse("`timeout_secs` must be at least 1"));
     }
-    if matches!(&bag.token, Token::Literal(s) if s.is_empty()) {
+    if matches!(token, Token::Handle { secret } if !(1..=MAX_HANDLE).contains(secret)) {
+        return Err(refuse("`token.$secret` must be from 1 to 65535"));
+    }
+    if matches!(token, Token::Literal(s) if s.is_empty()) {
         return Err(refuse("`token` must not be empty"));
     }
-    if matches!(&bag.token, Token::Literal(s) if crate::has_control_byte(s.as_bytes())) {
+    if matches!(token, Token::Literal(s) if crate::has_control_byte(s.as_bytes())) {
         return Err(refuse(
             "`token` must not contain a control character (such as CR, LF or NUL): it is sent as the \
              X-Vault-Token header",
@@ -221,10 +190,10 @@ pub(crate) fn read(config: &[u8]) -> Result<Read, String> {
     {
         return Err(refuse("`ca_cert_pem.$trust` must be from 1 to 65535"));
     }
-    let settled = settled(&bag)?;
+    let settled = settled(addr, token, &bag)?;
     Ok(Read {
         base,
-        token: match &bag.token {
+        token: match token {
             Token::Handle { secret } => TokenSource::Handle(SecretHandle(*secret)),
             Token::Literal(s) => TokenSource::Literal(SecureVec::from(s.as_bytes())),
         },
@@ -236,14 +205,14 @@ pub(crate) fn read(config: &[u8]) -> Result<Read, String> {
     })
 }
 
-fn settled(bag: &Bag<'_>) -> Result<Option<Settled>, String> {
-    let literal = matches!(bag.token, Token::Literal(_));
+fn settled(addr: &str, token: &Token<'_>, bag: &Bag<'_>) -> Result<Option<Settled>, String> {
+    let literal = matches!(token, Token::Literal(_));
     if bag.timeout_secs.is_none() && !literal {
         return Ok(None);
     }
     let canonical = Canonical {
-        addr: bag.addr,
-        token: &bag.token,
+        addr,
+        token,
         ca_cert_pem: bag.ca_cert_pem.as_ref(),
     };
     // Serialize directly into a wiping buffer so failed writes drop without leaving plain copies.

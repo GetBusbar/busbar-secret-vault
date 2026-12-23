@@ -227,3 +227,31 @@ fetch = [
   { method = "GET", url = "https://vault.example:8200/v1/kv/data/busbar-suite-no-such-secret-7f3a", status = 404, body = '{"errors":[]}' },
 ]
 
+
+[[secret]]
+name = "a path holding an @ is asked of Vault with the @ encoded"
+settings = { addr = "https://vault.example:8200", token = { module = "fixture-source", settings = { name = "vault-token" } } }
+known = [{ reference = { json = { path = "kv/data/users/alice@example.com#password" } }, value = "hunter2" }]
+absent = [{ json = { path = "kv/data/busbar-suite-no-such-secret-7f3a#api_key" } }]
+
+[secret.needs]
+secrets = [{ pointer = "/token", value = "s.live-token" }]
+fetch = [
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/users/alice%40example.com", status = 200, body = '{"data":{"data":{"password":"hunter2"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/users/alice%40example.com", status = 200, body = '{"data":{"data":{"password":"hunter2"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/users/alice%40example.com", status = 200, body = '{"data":{"data":{"password":"hunter2"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/users/alice%40example.com", status = 200, body = '{"data":{"data":{"password":"hunter2"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/users/alice%40example.com", status = 200, body = '{"data":{"data":{"password":"hunter2"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/users/alice%40example.com", status = 200, body = '{"data":{"data":{"password":"hunter2"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/users/alice%40example.com", status = 200, body = '{"data":{"data":{"password":"hunter2"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/users/alice%40example.com", status = 200, body = '{"data":{"data":{"password":"hunter2"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/users/alice%40example.com", status = 200, body = '{"data":{"data":{"password":"hunter2"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/users/alice%40example.com", status = 200, body = '{"data":{"data":{"password":"hunter2"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/users/alice%40example.com", status = 200, body = '{"data":{"data":{"password":"hunter2"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/users/alice%40example.com", status = 200, body = '{"data":{"data":{"password":"hunter2"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/users/alice%40example.com", status = 200, body = '{"data":{"data":{"password":"hunter2"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/users/alice%40example.com", status = 200, body = '{"data":{"data":{"password":"hunter2"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/users/alice%40example.com", status = 200, body = '{"data":{"data":{"password":"hunter2"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/users/alice%40example.com", status = 200, body = '{"data":{"data":{"password":"hunter2"}}}' },
+  { method = "GET", url = "https://vault.example:8200/v1/kv/data/busbar-suite-no-such-secret-7f3a", status = 404, body = '{"errors":[]}' },
+]

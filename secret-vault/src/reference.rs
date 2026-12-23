@@ -113,7 +113,7 @@ pub(crate) fn api(base: &str) -> String {
 }
 
 /// Builds `{api}{vault_path}` (stripping fragments) and rejects paths escaping `{api}`, targeting the API root,
-/// or containing `%2F`/`%5C` separators that a proxy could decode into traversal segments.
+/// or containing `%2F`/`%5C` separators that a proxy could decode into traversal segments. Percent-encodes `@` and `\`.
 pub(crate) fn request_url(api: &str, vault_path: &str) -> Result<String, Fail> {
     let vault_path = vault_path.split('#').next().unwrap_or_default();
     let path = vault_path.trim_start_matches('/');
@@ -149,7 +149,13 @@ pub(crate) fn request_url(api: &str, vault_path: &str) -> Result<String, Fail> {
             "vault secret reference path names only the Vault API root ({api}); a secret is read under it"
         )));
     }
-    Ok(parsed.into())
+    let mut url = String::from(parsed);
+    // `url` leaves '@' and a query's '\' literal, and core refuses a FETCH destination that holds either.
+    if url[api.len()..].contains(['@', '\\']) {
+        let tail = url.split_off(api.len());
+        url.push_str(&tail.replace('@', "%40").replace('\\', "%5C"));
+    }
+    Ok(url)
 }
 
 /// Rejects `addr` containing userinfo or an ambiguous `@` after authority (prevents credential loss or host confusion).

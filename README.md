@@ -89,9 +89,12 @@ dial at runtime, it logs a rate-limited BUSBAR-5051 line. See Busbar's
 | `timeout_secs` | integer from 1 to 18446744073709551615 | no | — | **Legacy (pre-1.6).** Still accepted: `open` moves it to the instance's `limits.timeout_ms` (capped at 600000 ms) and drops it from the settings. It is an upper bound, not the effective timeout: each host read or write is bounded by the smallest of that limit, the host's 30-second I/O cap and the remaining call deadline. Without it, the I/O cap and call deadline apply. `0` and `null` are refused. |
 
 Unknown keys are refused, so a typo fails at boot instead of being ignored. `check` and `open` refuse the
-same settings. Refusals from the plugin's own checks name the key, for example an empty bag, a bad `addr`
-scheme or query, or an empty `token`. Refusals from the settings JSON parser report fixed error text with a
-line and column — never configuration keys or values. Refusals never include configuration values.
+same settings. Refusals from the plugin's own checks name the key, for example a missing `addr` or `token`, a
+bad `addr` scheme or query, an empty `token`, or a handle out of range. Refusals from the settings JSON parser
+report fixed error text with a line and column — never configuration keys or values. The position is where the
+parser stopped for malformed JSON. For a setting that is unknown, repeated or of the wrong shape it can be line 1
+column 1 wherever the setting is, so check the settings against the table above. Refusals never include
+configuration values.
 
 ### Reference settings (`{ module: vault, settings: {...} }`)
 
@@ -106,7 +109,8 @@ A blank `path` or `field`, a non-string `field`, a non-object reference and any 
 
 The request is `GET {addr}/v1/{path}`. The URL is normalised the way any http(s) URL is: `\` becomes `/`,
 `.` segments are dropped, `..` removes the segment before it, tabs and newlines are removed, and the
-fragment is never sent. A `path` that would leave `{addr}/v1/`, or that names only that root, is refused
+fragment is never sent. An `@` is sent as `%40`, and a `\` in a query as `%5C`, because Busbar refuses to fetch a
+URL that holds either. A `path` that would leave `{addr}/v1/`, or that names only that root, is refused
 with `R_INVALID`, so the token never goes to anything else on that host. So is a `path` with an encoded
 separator (`%2F` or `%5C`) before any query: the URL keeps it encoded, but a proxy in front of Vault could
 decode it and route `..%2f..%2fother` out of the API.
@@ -115,9 +119,10 @@ decode it and route `..%2f..%2fother` out of the API.
 
 ### Results and errors
 
-The host enforces the body cap first. A reply longer than 1 MiB + 1 byte is stopped before its status
-reaches the plugin and is reported as `F_LIMIT`. A response that reaches the plugin is checked in this
-order. Each failure gets its own specific error and is never folded into a
+The host enforces its own limit first. The result it hands the plugin is at most 1 MiB, and holds the response
+headers and a small fixed header as well as the body. A reply that does not fit, which includes one whose body is
+just under 1 MiB, is stopped before its status reaches the plugin and is reported as `F_LIMIT`. A response that
+reaches the plugin is checked in this order. Each failure gets its own specific error and is never folded into a
 generic "resolve failed":
 
 | Vault answer | Result |
@@ -126,7 +131,7 @@ generic "resolve failed":
 | 401 / 403 | `R_DENIED`: check that the token is valid and that its policy grants read on the path |
 | 429 | `F_BUSY`, with the backend status as a fact. A `Retry-After` fact is added only when the header is a whole number of seconds that fits `u64` |
 | 5xx | `F_UPSTREAM`, with the backend status as a fact |
-| body > 1 MiB (1,048,576 bytes) | `F_LIMIT` (the read asks for one byte more than the cap, so an exactly full reply is not mistaken for an oversized one) |
+| body > 1 MiB (1,048,576 bytes) | `F_LIMIT` (the plugin's own cap; the host's limit above normally refuses such a reply first) |
 | 3xx | `F_INTERNAL`. Redirects are **not followed**, so the token never goes to a host you did not configure; set `addr` to the address Vault redirects to (e.g. the active node). |
 | 206 Partial Content | `F_PROTOCOL`, with the backend status as a fact. The plugin rejects the partial response before parsing the body. |
 | other non-2xx | `F_UPSTREAM`, with the backend status as a fact |
