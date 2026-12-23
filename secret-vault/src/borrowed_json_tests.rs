@@ -126,6 +126,33 @@ fn response_checked_skip_depth_remains_independent_of_native_dom_limits() {
 }
 
 #[test]
+fn mixed_nesting_past_the_inline_stack_is_tracked_level_by_level() {
+    // `true` opens an object; seven levels never line up with a 64-level word.
+    const KINDS: [bool; 7] = [true, false, false, true, true, false, true];
+    for depth in [2047, 2048, 2049, 2112, 4096] {
+        let mut nested = String::new();
+        for level in 0..depth {
+            nested.push_str(if KINDS[level % 7] { r#"{"a":"# } else { "[" });
+        }
+        nested.push('0');
+        for level in (0..depth).rev() {
+            nested.push(if KINDS[level % 7] { '}' } else { ']' });
+        }
+        let skipped = format!(r#"{{"unknown":{nested},"data":{{"data":{{"key":"value"}}}}}}"#);
+        assert_eq!(
+            ported(skipped.as_bytes()).as_deref(),
+            Ok("value"),
+            "{depth}"
+        );
+        let selected = format!(r#"{{"data":{{"data":{{"key":{nested}}}}}}}"#);
+        assert!(
+            ported(selected.as_bytes()).as_ref() == Ok(&nested),
+            "{depth}"
+        );
+    }
+}
+
+#[test]
 fn original_response_checked_skip_accepts_trailing_input_and_undecoded_unicode() {
     // Preserve sonic_rs::get's checked-skip permissiveness for trailing bytes and undecoded escapes.
     let bodies: [&[u8]; 6] = [
@@ -238,7 +265,13 @@ fn migration_typed_shape_duplicate_null_unknown_and_numeric_rules_are_retained()
     for depth in [0, 1, 2, 252, 253, 254, 255, 256, 1024] {
         let nested = format!("{}0{}", "[".repeat(depth), "]".repeat(depth));
         for field in ["token", "timeout_secs", "ca_cert_pem", "unknown"] {
-            let bag = format!(r#"{{"addr":"https://v","{field}":{nested}}}"#);
+            // Every other field sits in a bag that is otherwise complete, so only its own value can refuse it.
+            let token = if field == "token" {
+                ""
+            } else {
+                r#""token":{"$secret":1},"#
+            };
+            let bag = format!(r#"{{"addr":"https://v",{token}"{field}":{nested}}}"#);
             assert!(
                 migrate::read(bag.as_bytes()).is_err(),
                 "{field} depth {depth}"

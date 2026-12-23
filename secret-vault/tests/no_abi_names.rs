@@ -205,7 +205,11 @@ fn tokens(src: &str) -> Vec<(usize, Tok)> {
             ('/', Some('/'), _) => skip_to(&mut chars, &mut line, "\n"),
             ('/', Some('*'), _) => skip_to(&mut chars, &mut line, "*/"),
             ('"', _, _) => skip_string(&mut chars, &mut line, None),
-            ('\'', Some('\\'), _) => skip_to(&mut chars, &mut line, "'"),
+            ('\'', Some('\\'), _) => {
+                // The escaped character can itself be a quote.
+                chars.nth(1);
+                skip_to(&mut chars, &mut line, "'");
+            }
             ('\'', Some(_), Some('\'')) => {
                 chars.nth(1);
             }
@@ -377,6 +381,7 @@ fn the_scan_finds_a_wire_path_however_it_is_named() {
         &["fn f() { let _ = r#type; }\nuse busbar_plugin_sdk::records::tag;"],
         &["fn f() { let _ = r\"\\\"; }\nuse busbar_plugin_sdk::records::tag;"],
         &["fn f() { let _ = br\"\\\"; }\nuse busbar_plugin_sdk::records::tag;"],
+        &["fn f(c: char) -> bool { matches!(c, '\\''|'\"') }\nuse busbar_plugin_sdk::records::tag;"],
         &["fn f() { let _ = cr\"\\\"; }\nuse busbar_plugin_sdk::records::tag;"],
         &["fn f() { let _ = \"\\\"\"; }\nuse busbar_plugin_sdk::records::tag;"],
     ] {

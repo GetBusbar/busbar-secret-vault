@@ -198,16 +198,11 @@ fn transport_fail(url: &str, error: NeedErr) -> Fail {
         NeedErr::Unavailable | NeedErr::Closed | NeedErr::Tls => {
             (F_UNAVAILABLE, "Vault is unreachable or its TLS failed")
         }
-        // Host aborts replies past `max_body` before status reaches `judge`.
-        NeedErr::Limit => {
-            let cap = judge::MAX_RESPONSE_BYTES;
-            return Fail::failed_because(
-                F_LIMIT,
-                format!(
-                    "request to Vault ({url}) failed: Vault's reply exceeds the {cap}-byte response cap"
-                ),
-            );
-        }
+        // The host refuses a reply past `max_body`, or whose body and headers overflow its result, before `judge`.
+        NeedErr::Limit => (
+            F_LIMIT,
+            "Vault's reply (body and headers) does not fit the host's 1 MiB result limit",
+        ),
         other => return Fail::from(other),
     };
     Fail::failed_because(code, format!("request to Vault ({url}) failed: {why}"))

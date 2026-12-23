@@ -4,6 +4,9 @@
 //! Evaluates Vault KV v2 FETCH replies in precedence order (404, 401/403, 429, 5xx, size cap, 3xx, 206, non-2xx, JSON).
 //! Single-pass iterative scan extracts `data.data.<field>` and `lease_duration` without copying skipped values, leaking body text, or leaving stack residue.
 
+#[cfg(test)]
+use std::cell::Cell;
+
 use busbar_plugin_sdk::fail::{
     fact::{FACT_BACKEND_STATUS, FACT_RETRY_AFTER_S},
     failed::{F_BUSY, F_INTERNAL, F_LIMIT, F_PROTOCOL, F_UPSTREAM},
@@ -13,6 +16,7 @@ use busbar_plugin_sdk::fail::{
 use busbar_plugin_sdk::secure::SecureVec;
 
 /// Max Vault response body; FETCH asks for `MAX_RESPONSE_BYTES + 1` to distinguish at-limit from oversized.
+/// The host's own result limit is also 1 MiB but counts the headers, so it refuses a body this close to the cap first.
 pub(crate) const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 fn status_text(status: u16) -> String {
@@ -148,7 +152,20 @@ struct StackWipe;
 impl Drop for StackWipe {
     fn drop(&mut self) {
         wipe_stack(STACK_WIPE_FRAMES);
+        #[cfg(test)]
+        STACK_WIPES.set(STACK_WIPES.get() + 1);
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static STACK_WIPES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Stack wipes run so far on this thread (test helper).
+#[cfg(test)]
+pub(crate) fn stack_wipes() -> usize {
+    STACK_WIPES.get()
 }
 
 /// Zeroes `frames` 4 KiB stack frames sequentially; `black_box` prevents dead-store elision.

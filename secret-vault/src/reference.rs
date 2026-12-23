@@ -113,7 +113,7 @@ pub(crate) fn api(base: &str) -> String {
 }
 
 /// Builds `{api}{vault_path}` (stripping fragments) and rejects paths escaping `{api}`, targeting the API root,
-/// or containing `%2F`/`%5C` separators that a proxy could decode into traversal segments.
+/// or containing `%2F`/`%5C` separators that a proxy could decode into traversal segments. Percent-encodes `@` and `\`.
 pub(crate) fn request_url(api: &str, vault_path: &str) -> Result<String, Fail> {
     let vault_path = vault_path.split('#').next().unwrap_or_default();
     let path = vault_path.trim_start_matches('/');
@@ -149,7 +149,13 @@ pub(crate) fn request_url(api: &str, vault_path: &str) -> Result<String, Fail> {
             "vault secret reference path names only the Vault API root ({api}); a secret is read under it"
         )));
     }
-    Ok(parsed.into())
+    let mut url = String::from(parsed);
+    // `url` leaves '@' and a query's '\' literal, and core refuses a FETCH destination that holds either.
+    if url[api.len()..].contains(['@', '\\']) {
+        let tail = url.split_off(api.len());
+        url.push_str(&tail.replace('@', "%40").replace('\\', "%5C"));
+    }
+    Ok(url)
 }
 
 /// Rejects `addr` containing userinfo or an ambiguous `@` after authority (prevents credential loss or host confusion).
@@ -314,10 +320,6 @@ mod plain_tests {
             (r#"{"addr":"https://v:8200","token":-424242}"#, "424242"),
             (r#"{"addr":"https://v:8200","token":3.14159}"#, "3.14159"),
             (r#"{"addr":"https://v:8200","token":true}"#, "true"),
-            (
-                r#"{"addr":"https://v:8200","token":{"$secret":99999}}"#,
-                "99999",
-            ),
             (r#"{"addr":8675309,"token":{"$secret":1}}"#, "8675309"),
             (
                 r#"{"addr":"https://v:8200","token":{"$secret":1},"timeout_secs":-77777}"#,
@@ -332,6 +334,11 @@ mod plain_tests {
             assert!(err.contains(" at line "), "{bag}: {err}");
             assert!(!err.contains(canary), "{bag} leaked {canary}: {err}");
         }
+        let err = migrate::read(br#"{"addr":"https://v:8200","token":{"$secret":99999}}"#)
+            .err()
+            .expect("an out-of-range handle is refused");
+        assert!(err.contains("`token.$secret`"), "{err}");
+        assert!(!err.contains("99999"), "{err}");
 
         for (raw, canary) in [
             (r#"{"path":987654321}"#, "987654321"),
