@@ -88,7 +88,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 [[package]]
 name = "busbar-ffi"
 version = "1.6.0-rc.2"
-source = "git+https://github.com/GetBusbar/busbar.git?rev=3e48b10a21676a9bc40f09e44636494895af0568#3e48b10a21676a9bc40f09e44636494895af0568"
+source = "git+https://github.com/GetBusbar/busbar.git?tag=engine-green#7565b716eec675b6a49391626c83b9d43dfe8273"
 dependencies = [
  "loom",
  "zerocopy",
@@ -97,7 +97,7 @@ dependencies = [
 [[package]]
 name = "busbar-plugin-sdk"
 version = "1.6.0-rc.2"
-source = "git+https://github.com/GetBusbar/busbar.git?rev=3e48b10a21676a9bc40f09e44636494895af0568#3e48b10a21676a9bc40f09e44636494895af0568"
+source = "git+https://github.com/GetBusbar/busbar.git?tag=engine-green#7565b716eec675b6a49391626c83b9d43dfe8273"
 dependencies = [
  "arc-swap",
  "base64",
@@ -107,8 +107,7 @@ dependencies = [
  "memchr",
  "percent-encoding",
  "serde",
- "serde_path_to_error",
- "sonic-rs",
+ "serde_json",
  "zerocopy",
  "zeroize",
 ]
@@ -896,17 +895,6 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
-]
-
-[[package]]
-name = "serde_path_to_error"
-version = "0.1.20"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10a9ff822e371bb5403e391ecd83e182e0e77ba7f6fe0160b795797109d1b457"
-dependencies = [
- "itoa",
- "serde",
- "serde_core",
 ]
 
 [[package]]
