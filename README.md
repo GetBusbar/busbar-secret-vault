@@ -298,4 +298,4 @@ See
 ## Contributing and license
 
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) and the
-[Code of Conduct](CODE_OF_CONDUCT.md). Licensed under [Apache-2.0](LICENSE).
+[Code of Conduct](CODE_OF_CONDUCT.md). Licensed under [Apache-2.0](LICENSE); see [NOTICE](NOTICE).
